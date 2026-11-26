@@ -185,6 +185,11 @@ Every feature can be switched off or turned down in Controller Setup.
   controller's haptic pads: your car's sounds in races, the start lights, applause, and the menu
   sounds. Looping sounds like the boost keep going for as long as yours does.
 
+### Intro video
+The opening movie (the Ocean and Eutechnyx logos and the Wild West intro) plays again at start-up,
+full screen in 4:3 with its sound. It never played on modern Windows because the game looked for
+it through its old installer's registry entry and CD drive. Any key or button skips it.
+
 ### Better-looking cars
 - **Smooth turning:** cars rotate with the game's full 1024-step heading instead of visible
   2.8° steps.
@@ -279,6 +284,7 @@ filter=sharp      ; sharp | smooth (Vulkan)
 fog=off           ; on = distance fog (Vulkan)
 exclusive=on      ; off = no exclusive fullscreen in races (Vulkan)
 [display]
+intro=1           ; 0 = skip the intro video
 loadscreen=2.5    ; seconds the race loading screen stays after the shot
 ```
 

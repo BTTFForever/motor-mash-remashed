@@ -153,6 +153,11 @@ the same way. Misc 3–6 (the Steam Controller's stick and grip touch sensors) a
   digital, body lean, ride height. It saves to `mmcda.ini [pad]` / `[car]` and sends one Esc
   on exit to close the game's empty Calibrate page.
 - Manual facts: P = dive (Atlantis only), Esc = pause. Player 2 keys are Q/A/R/T, C fire, X dive.
+- (2026-11-25) Menus and races use separate controls: the race bindings only apply while
+  `g_race_active` and the pause screen (0x630ED4) is not up; menus take A to select, the D-pad and
+  left stick to move. SDL turns lizard mode off only when it opens the pad and treats the 1304
+  receiver as always connected, so a controller switched on later or waking from sleep is
+  re-opened on its first input (and after 30 s idle).
 
 **Car handling (`car.h`).** Car records 0x632da0 + i·0x460. The driving update 0x4241f0
 (control word, ?, car) is hooked:
@@ -249,11 +254,13 @@ rosters and points tables have 4 slots.
   - A stub at 0x402925 uses them for places 5 and 6.
 - The race-load hook on 0x401070 is debugmenu.h's, which calls `six_prepare`.
 - Sample table 0x5076C0 is not per car (about 60 entries). The sound loader overwrites entry i with
-  car i's character; entries 4–5 are restored.
+  car i's character. (2026-11-26: that overwrite made cars share engine sounds, also with 4 cars;
+  the table is now kept as the identity for every entry. See "Sound fixes" below.)
 - Tested: 6-car and 5-car Amazon races (all cars racing and ranked, race end, back to the
   menu), a 4-car race with the tables moved, the new menu slots (navigation, cycling, None,
   saving), and League hiding them. Not yet tested: every world, the results screen
-  with an extra car winning, and sound with 6 cars.
+  with an extra car winning. (2026-11-26: sound with 6 cars tested and fixed, see "Sound fixes";
+  City, West and Arctic raced with 6 cars.)
 
 ## Game speed (difficulty) (2026-11-23) — `tools/mmcda/interp.h`
 Controller Setup → "Game speed": Easy (20), Medium (25, default), Hard (30) ticks per second
@@ -296,7 +303,82 @@ Controller Setup → "Game speed": Easy (20), Medium (25, default), Hard (30) ti
 - World ids: 0 West, 1 Ice, 2 Atlantis, 3 Nightmare, 4 Amazon, 5 City (track index = world·16 +
   track−1; `MMCDA_TRACK=<index>` pre-selects the debug menu's track override, for testing).
 
+## Controller feedback (2026-11-25/26) — `tools/mmcda/rumble.h`, `pad.h`, `steamhap.h`
+All optional in Controller Setup (`[pad] rumble, menu_haptics, light_bar, trigger_effects, speaker`).
+- **Events:** every car sound goes through 0x41C5D0(channel, sample, 0x396, volume, car), which
+  plays through 0x4130D0 (sample, freq, volume; freq x 12 = Hz). The sample's slot in the table at
+  0x5076F0 says what happened: 0x507788–94 crash, 0x507774 explosion, 0x50772C shot hit,
+  0x507728 blast, 0x507740 fire, 0x507730/34 pickup used, 0x507758 knocked by a creature,
+  0x50775C pickup collected (0x426BD0, not the lap). A hook rumbles when the car is player 1's
+  (crashes also for a car touching it, blasts weaker for one nearby).
+- **Per tick** (from the 0x4241F0 hook): boost = pickup type +0x428 of 1 or 8 while +0x430 is set;
+  laps = +0x418 going up; airborne while the height +0x388 is above (less than: up is negative)
+  the ground under it +0x2BC.
+- **Surfaces:** 0x41F760(car) returns the surface code under the car from the world's
+  `Track\<WORLD>.HIT` (loaded at 0x475658 by 0x420700; 512 bytes per tile type after a 1 KB
+  header, a second 256 for the other height level; rotation from tile bits 14–15). Codes the drive
+  update acts on: 0 top speed capped at 5/6, 13 full speed, 1 small launch at speed, 9 bigger
+  launch, 2 speed capped at 1/4, 3 pushed (+0x390), 4 skid timer, 18–25 holes (25 also breaks the
+  car up); 5–8, 10–12, 14, 15 have no driving effect. West, Nightmare and Amazon draw the road as
+  13 and the ground off it as 0; Arctic, Atlantis and City use 0 for both (`MMCDA_SURFDUMP=1`
+  saves the game's own lookup for the whole track as `surf_<track>.bin`).
+- **Light bar** (DualSense / DualShock 4, `SDL_SetGamepadLED`): character colours from the car
+  textures (character c uses model `cr<c+1>`, names in the table at 0x485BD0 + (c + 0x96)·12),
+  character select = page 0x5072F4 == 9 with player 1's choice at 0x43F22C. The menu gunman's shot
+  is icecrak2 (0x5076F0) played by the menu animation 0x410CB0.
+- **Menu sounds** (front-end list at 0x440848): bridge3 moves, boost01 changes a setting, hit14
+  confirms, hit15 opens a page; the carousels loop gears01 through 0x413110 (0x411B30).
+- **Adaptive triggers** (DualSense): `SDL_SendGamepadEffect` with SDL's 47-byte DS5 effects
+  state (bytes 10 / 21 the right / left trigger effect). **Impulse triggers** (Xbox One / Series):
+  only through Windows.Gaming.Input, so the pad thread sets `SDL_JOYSTICK_WGI=1`,
+  `SDL_JOYSTICK_RAWINPUT=0`, `SDL_XINPUT_ENABLED=0`.
+- **2026 Steam Controller:** SDL 3.4.20 does not pass its haptic reports through (added on SDL
+  main on 2026-11-07), so `steamhap.h` opens the vendor HID interface (28DE:1302 / 1304, usage
+  page 0xFF00) itself. Output reports 0x81 pulse, 0x83 tone, 0x84 sweep, 0x85 script work; 0x82
+  commands did nothing. Audio (as documented by the open-source LiveHaptics / SteamHapticsPlayer):
+  0x86 [op 1 off / 2 on, side 2 and 5, format 8 = u-law 8 kHz, 0 = 16-bit wired], then 0x88
+  packets of 31 stereo u-law samples every 3.875 ms. The game's own WAV files play through it at
+  the game's pitch; loops (flag table 0x548E90) keep going while player 1's request bits do.
+
+## Sound fixes (2026-11-26) — `tools/mmcda/sndfix.h`, `sixcars.h`
+- One DirectSound buffer per sample: 0x4130D0 rewinds and plays it and returns sample + 1.
+  Looping per-car sounds are started once and then updated by the race tick 0x4221A0 through
+  0x41C660 (volume from that car's distance) and stopped by 0x413190.
+- Engines: the loader's overwrite of 0x5076C0 made cars share engine samples; kept as the identity.
+- Shared loops (boost etc.): the car nearest the camera sets the buffer each tick, and a stop from
+  the race tick is skipped while another car still plays that loop.
+- Six cars: the race tick clears the request flags 0x630A60 with four separate stores
+  (0x422355–67) and the pause reset 0x421D70 clears requests and "playing" flags for four cars, so
+  cars 5–6 kept stuck flags (a boost sound that never stopped, engines gone after a pause). Theirs
+  are now cleared at the same points.
+
+## Intro video (2026-11-26) — `tools/mmcda/intro.h`
+- `Misc\OCEAN2.avi`: Cinepak 320x240 at 15 fps, 16-bit 44.1 kHz stereo, 104.5 s. It holds the
+  Ocean logo, the Eutechnyx logo and the game intro; the PS1 disc has the same three as
+  INTRO1–3.STR (MDEC, a cleaner picture; XA audio). Ocean2.smk is the DOS version's copy.
+- 0x408B80 plays it once at start-up, before the Direct3D set-up 0x42D320 (which runs straight away
+  when it fails): 0x41C2B0 switches to 320x200x16 through DirectDraw, 0x40F730 builds the path
+  from the registry `Media` value (then the first CD drive), 0x41C3E0 plays it with MCI in a child
+  window. `-skipintro` (0x62FABC) skips it. Without the registry value it never played.
+- Now 0x41C3E0 plays it itself (avifil32 frames into a full-screen window in 4:3, waveOut sound,
+  any key or button skips) and returns "not played"; 0x41C2B0 no longer switches modes.
+  `[display] intro=0` or `MMCDA_NOINTRO` turn it off.
+
+## Other fixes (2026-11-25/26)
+- Vulkan: faces whose three UVs are the same point were sampled from a texel's edge (the taxi's
+  speckled bumper); `xload.h` nudges such UVs into the texel.
+- Original renderer: the race loading screen is drawn in the middle 4:3 like the Vulkan one
+  (viewport Render and SetPlane hooks).
+- Chase camera: the model's facing is only learnt while the car drives forward (state +0x3F0 0,
+  speed +0x3C0 over 200); being flung backwards when blown up used to put the camera in front.
+- Top-down camera fog: by distance from the middle of the screen on Vulkan, pushed back by the
+  camera height on the original renderer.
+- `crash.txt` (next to mmcda.ini): a vectored exception handler records any fault with registers
+  and code return addresses. An intermittent race-start crash seen twice on 2026-11-25 has not
+  been caught yet; it never happens under `tools/crashcatch.py`.
+
 ## Unknowns / not yet verified
 - 2026-11-21: the game is **playable on Win11**, including races, with fixes 1–3 above (user-confirmed).
-- The `Ocean2.avi` codec and the playback path (CreateProcessA?) haven't been traced.
+- ~~The `Ocean2.avi` codec and the playback path haven't been traced.~~ Traced 2026-11-26: Cinepak
+  through MCI; see "Intro video".
 - The data formats (`.DAT`, `.MAT`, `.x`, `.tex`, `.anm`) haven't been analysed. `.x` is probably the DirectX mesh format that D3DRM loads.

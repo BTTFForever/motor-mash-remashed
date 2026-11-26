@@ -1456,6 +1456,7 @@ static void pacediag(double t_in, double t_out)
 #include "car.h"
 #include "rumble.h"
 #include "sndfix.h"
+#include "intro.h"
 #include "cams.h"
 #include "census.h"
 static void interp_note_race(void) { g_race_seen = 1; }
@@ -1522,6 +1523,7 @@ static void install_hooks(void)
     MAYBE("car", install_car());
     MAYBE("rumble", install_rumble());
     MAYBE("sndfix", install_sndfix());
+    MAYBE("intro", install_intro());
     install_census();   /* last: wraps vtables the hooks above may also patch */
 }
 

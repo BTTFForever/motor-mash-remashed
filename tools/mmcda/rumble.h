@@ -171,14 +171,47 @@ static void rumble_drive(BYTE *car)
         }
         if (second && (int)(GetTickCount() - second) >= 0) { second = 0; if (g_pad_rumble > 0) pad_rumble(0.5f, 0.8f, 90); }
     }
+    if (GetEnvironmentVariableA("MMCDA_SURFDUMP", NULL, 0)) {
+        /* debug: the game's own surface lookup (0x41f760) at every 64-unit spot of the map,
+           with the car on each tile's own level, saved as surf_<world><track>.bin:
+           u16 width, u16 height, then width*16 x height*16 bytes, row-major */
+        static int done_track = -1;
+        int trk = *(volatile int *)0x00634C44;
+        unsigned short *map = *(unsigned short **)0x00465638;
+        if (map && trk != done_track) {
+            int w = map[0], h = map[1], r, c, sr, sc;
+            BYTE *fake = (BYTE *)calloc(1, 0x460), *out = (BYTE *)malloc((size_t)w * h * 256);
+            char path[MAX_PATH];
+            FILE *f;
+            done_track = trk;
+            for (r = 0; out && fake && r < h; r++)
+                for (c = 0; c < w; c++)
+                    for (sr = 0; sr < 16; sr++)
+                        for (sc = 0; sc < 16; sc++) {
+                            CAR_I(fake, 900) = c * 1016 + sc * 64 + 32;
+                            CAR_I(fake, 0x38C) = -(r * 1016 + sr * 64 + 32);
+                            CAR_I(fake, 0x2C4) = (map[8 + r * w + c] >> 12) & 3;
+                            out[((size_t)(r * 16 + sr)) * w * 16 + c * 16 + sc] =
+                                (BYTE)((int (__cdecl *)(BYTE *))0x0041F760)(fake);
+                        }
+            snprintf(path, sizeof path, "%ssurf_%d.bin", g_home, trk);
+            if (out && (f = fopen(path, "wb"))) {
+                unsigned short hd[2]; hd[0] = (unsigned short)w; hd[1] = (unsigned short)h;
+                fwrite(hd, 2, 2, f); fwrite(out, 1, (size_t)w * h * 256, f); fclose(f);
+                log_msg("rumble: surface map of track %d (%dx%d) saved to %s", trk, w, h, path);
+            }
+            free(out); free(fake);
+        }
+    }
     if (g_pad_rumble <= 0 || g_pad.active < 0 || !g_race_active) return;
     surf = ((int (__cdecl *)(BYTE *))0x0041F760)(car);
     {   /* worlds by 0x634c44 / 16: 0 West, 1 Arctic, 2 Atlantis, 3 Nightmare, 4 Amazon, 5 City.
-           Arctic's ice track and snow are both surface 0 (grass elsewhere): feel it as ice.
-           The City road is surface 0 as well: feel it as road (13). */
+           West, Nightmare and Amazon draw the road as surface 13 and the ground off it as 0.
+           Arctic, Atlantis and City use 0 for both (checked with MMCDA_SURFDUMP): Arctic is
+           felt as ice, Atlantis and City as road. */
         int world = *(volatile int *)0x00634C44 / 16;
         if (surf == 0 && world == 1) surf = 4;
-        if (surf == 0 && world == 5) surf = 13;
+        if (surf == 0 && (world == 2 || world == 5)) surf = 13;
     }
     speed = abs(CAR_I(car, 0x3C0)); vmax = CAR_I(car, 0x3D0);
     f = vmax > 0 ? min(1.0f, (float)speed / vmax) : 0;
