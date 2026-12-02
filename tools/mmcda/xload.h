@@ -415,6 +415,16 @@ static HRESULT x_meshbuilder_load(vmb *mb, const char *file, RMTEXCB cb, void *c
     return S_OK;
 }
 
+static void x_geo_translate(void *geo, float x, float y, float z)
+{
+    xgeo *g = (xgeo *)geo;
+    int i, j;
+    for (i = 0; i < g->ng; i++)
+        for (j = 0; j < g->g[i].nv; j++) { g->g[i].v[j].p[0] += x; g->g[i].v[j].p[1] += y; g->g[i].v[j].p[2] += z; }
+    g->bmin[0] += x; g->bmin[1] += y; g->bmin[2] += z;
+    g->bmax[0] += x; g->bmax[1] += y; g->bmax[2] += z;
+}
+
 static void x_geo_box(void *geo, D3DVECTOR *box)
 {
     xgeo *g = (xgeo *)geo;
@@ -563,13 +573,31 @@ static void x_key_lerp(xkey *k, int n, float t, float *out, int nv)
     }
 }
 
-static void x_animset_settime(xanimset_data *d, float t)
+static void x_animset_settime(xanimset_data *d, float tin)
 {
     int i;
     if (!d) return;
     for (i = 0; i < d->na; i++) {
         xanim *a = &d->a[i];
         MAT m, s, r;
+        float t0 = 1e30f, t1 = -1e30f, t = tin;
+        {   /* D3DRM animations are "closed" by default (Wine: D3DRMANIMATION_CLOSED): the time
+               wraps round the keys. The game's move callback (0x42a170) keeps adding to it, so
+               the Amazon lift wheels and other looping scenery froze after one turn here. */
+            const xkey *ks[4] = { a->rot, a->scl, a->pos, a->mtx };
+            const int ns[4] = { a->nrot, a->nscl, a->npos, a->nmtx };
+            int k;
+            for (k = 0; k < 4; k++)
+                if (ns[k] > 0) {
+                    if (ks[k][0].t < t0) t0 = ks[k][0].t;
+                    if (ks[k][ns[k] - 1].t > t1) t1 = ks[k][ns[k] - 1].t;
+                }
+            if (t1 > t0 && (t > t1 || t < t0)) {
+                t = fmodf(t - t0, t1 - t0);
+                if (t < 0) t += t1 - t0;
+                t += t0;
+            }
+        }
         if (a->nmtx) {
             float v[16];
             x_key_lerp(a->mtx, a->nmtx, t, v, 16);

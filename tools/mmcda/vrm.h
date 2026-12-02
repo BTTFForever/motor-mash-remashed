@@ -858,6 +858,8 @@ static HRESULT WINAPI vmb_SetColor(vmb *m, DWORD c) { m->color = c; return S_OK;
 static HRESULT WINAPI vmb_SetColorRGB(vmb *m, float r, float g, float b) { m->color = vrm_rgb(r, g, b); return S_OK; }
 static HRESULT WINAPI vmb_SetTexture(vmb *m, vrmobj *t) { VRM_ADDREF(t); VRM_RELEASE(m->texture); m->texture = t; return S_OK; }
 static HRESULT WINAPI vmb_SetMaterial(vmb *m, vrmobj *t) { VRM_ADDREF(t); VRM_RELEASE(m->material); m->material = t; return S_OK; }
+static void x_geo_translate(void *geo, float x, float y, float z);   /* xload.h */
+static HRESULT WINAPI vmb_Translate(vmb *m, float x, float y, float z) { if (m->geo) x_geo_translate(m->geo, x, y, z); return S_OK; }
 static HRESULT WINAPI vmb_GetBox(vmb *m, D3DVECTOR *box) { if (m->geo) x_geo_box(m->geo, box); else memset(box, 0, 2 * sizeof *box); return S_OK; }
 static DWORD WINAPI vmb_Count0(vmb *m) { (void)m; return 0; }
 static vmb *vmb_new(void)
@@ -874,7 +876,7 @@ static vmb *vmb_new(void)
         S(SetPerspective, vmb_SetPerspective); S(GetPerspective, vmb_GetPerspective);
         S(SetColorSource, vmb_SetColorSource); S(GetColorSource, vmb_GetColorSource);
         S(SetColor, vmb_SetColor); S(SetColorRGB, vmb_SetColorRGB); S(SetTexture, vmb_SetTexture);
-        S(SetMaterial, vmb_SetMaterial); S(GetBox, vmb_GetBox); S(GetFaceCount, vmb_Count0); S(GetVertexCount, vmb_Count0);
+        S(SetMaterial, vmb_SetMaterial); S(GetBox, vmb_GetBox); S(Translate, vmb_Translate); S(GetFaceCount, vmb_Count0); S(GetVertexCount, vmb_Count0);
 #undef S
     }
     vrm_init(&m->o, v, RK_MESHBUILDER, vmb_destroy);

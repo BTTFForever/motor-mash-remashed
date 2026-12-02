@@ -422,6 +422,7 @@ static void vr_end_frame(void);
    batches recorded since the last present. (aw, ah) is the aspect the picture should have on
    screen (e.g. 4:3 for 320x200). */
 static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp, const DWORD *pal, int aw, int ah);
+static int wm_fill(void);   /* winmode.h */
 static double g_perf_render, g_perf_record, g_perf_tex, g_perf_vcopy, g_perf_upbytes, g_perf_verts, g_perf_batches;
 static void vkp_present(const BYTE *bits, int w, int h, int pitch, int bpp, const DWORD *pal, int aw, int ah)
 {
@@ -548,11 +549,17 @@ static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     }
     g_vk.use_under = under != NULL;
-    {   /* aspect fit */
+    if (wm_fill()) {   /* winmode.h: the race fills the window; the planes and HUD follow its shape */
+        dx = dy = 0; dw = (int)g_vk.extent.width; dh = (int)g_vk.extent.height;
+        g_fill_q = (float)(((double)dw / dh) / ((double)aw / ah));
+        g_fill_aspect = (float)((double)dw / dh);
+    } else {   /* aspect fit */
         double k = min((double)g_vk.extent.width / aw, (double)g_vk.extent.height / ah);
         dw = (int)(aw * k); dh = (int)(ah * k);
         dx = ((int)g_vk.extent.width - dw) / 2; dy = ((int)g_vk.extent.height - dh) / 2;
+        g_fill_q = 1.0f; g_fill_aspect = 0.0f;
     }
+    if (g_render_vulkan) { g_disp_w = dw; g_disp_h = dh; }   /* the picture's size on screen: HUD scaling */
     vr_record(g_vk.cmd, idx, dx, dy, dw, dh, w, h);
     xr_frame_record(g_vk.cmd, g_vk.img[idx], dx, dy, dw, dh);   /* VR: the picture onto the floating screen */
     {   /* debug capture: a file vkshot.req next to mmcda.ini asks for the next frame as vkshot.bmp */

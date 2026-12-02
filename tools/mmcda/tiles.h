@@ -332,9 +332,26 @@ static void overview_end(void *vp)
     g_ov_active = 0;
 }
 
+/* Original track data fix (both renderers): Amazon's bridge tile (tile 96, m146.x) has its
+   deck at 157.5 while the ground and the plateau it joins are at 160, so it sits 2.5 below
+   them with gaps along its edges. Lift the model once per load; the box check (top 164.7,
+   bottom 77, overhang to -105) recognises the unfixed model only, so it never moves twice. */
+static void tiles_fix_models(void)
+{
+    void *m;
+    D3DVECTOR b[2];
+    if (*(volatile int *)0x00634C44 / 16 != 4) return;      /* Amazon */
+    m = TILE_MESH[96];
+    if (!m || ((HRESULT (WINAPI *)(void *, D3DVECTOR *))(*(void ***)m)[16])(m, b) != 0) return;   /* GetBox */
+    if (b[1].y < 164.0f || b[1].y > 165.5f || b[0].y < 76.0f || b[0].y > 78.0f || b[0].x > -100.0f) return;
+    ((HRESULT (WINAPI *)(void *, float, float, float))(*(void ***)m)[14])(m, 0.0f, 2.5f, 0.0f);   /* Translate */
+    log_msg("track: Amazon bridge tile lifted 2.5 to meet the road (original data bug)");
+}
+
 /* replaces the `call 0x402e20` at 0x4016da inside the per-tick track callback */
 static void __cdecl track_window_hook(void)
 {
+    tiles_fix_models();
     ((void (__cdecl *)(void))0x00402E20)();
     debugmenu_race_tick();
     if (g_tiles_radius == 0) {                   /* original window only: hide any extra tiles */

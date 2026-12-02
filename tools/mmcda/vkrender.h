@@ -864,6 +864,16 @@ static void vr_on_render_body(vrmvp *vp, vframe *scene)
         }
     }
     vrmvp_plane(vp, &c.l, &c.r, &c.b, &c.t);
+    if (g_fill_aspect > 0.0f) {   /* winmode.h: the race picture is stretched to the window, so the view
+                                     takes the window's shape. The reference is a 4:3 window: as wide
+                                     as the game's view and 3/4 of that high (more above and below the
+                                     car than the game's own 16:9 crop). Wider windows keep that height
+                                     and see more to the sides; narrower ones keep the width and see
+                                     more above and below. */
+        float a = g_fill_aspect, w = (c.r - c.l) * 0.5f, mh = (c.l + c.r) * 0.5f, mv = (c.b + c.t) * 0.5f, hh = w * 0.75f;
+        if (a >= 4.0f / 3.0f) w = hh * a; else hh = w / a;
+        c.l = mh - w; c.r = mh + w; c.b = mv - hh; c.t = mv + hh;
+    }
     c.n = vp->front > 0 ? vp->front : 0.01f;
     c.f = vp->back > c.n ? vp->back : c.n + 1;
     root = vr_scene_of(scene);

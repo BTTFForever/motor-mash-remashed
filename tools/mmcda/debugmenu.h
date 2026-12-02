@@ -314,9 +314,11 @@ static void debugmenu_race_tick(void) { }
 static PFN_VOIDINT g_kbpoll_orig;
 static int vr_inject_input(void);   /* vrexport.h: Quest controllers -> keys */
 static int pad_inject(void);        /* pad.h */
+static void wm_filter_keys(BYTE *k);   /* winmode.h */
 static int __cdecl kbpoll_hook(void)
 {
     int r = g_kbpoll_orig();
+    wm_filter_keys((BYTE *)0x0054A0C0);   /* Alt+Enter / F11 are the window's */
     if (g_dbg_open || g_cam_mode == 2) memset((void *)0x0054A0C0, 0, 256);
     else {
         if (vr_inject_input()) r = 1;

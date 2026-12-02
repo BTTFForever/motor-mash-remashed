@@ -300,6 +300,9 @@ typedef DWORD (WINAPI *PFN_GETDIM)(void *self);
 typedef HRESULT (WINAPI *PFN_SETPLANE)(void *vp, float l, float r, float b, float t);
 static PFN_SETPLANE g_setplane_orig;
 static volatile float g_hscale = 1.0f;
+/* Vulkan, race picture stretched to the window (winmode.h): window aspect / picture aspect, and
+   the window's aspect (0 = not stretched) */
+static volatile float g_fill_q = 1.0f, g_fill_aspect = 0.0f;
 
 /* Optional fog (the original never turns it on): linear scene fog in a haze colour per world,
    thickening towards the far clip, so distant scenery fades in instead of popping in. Set
@@ -675,6 +678,10 @@ static HRESULT WINAPI hud_blt_inner(void *dst, RECT *dr, void *src, RECT *sr, DW
         int sw = sr->right - sr->left, sh = sr->bottom - sr->top;
         double bx = (double)g_mode_w / g_disp_w, by = (double)g_mode_h / g_disp_h;
         double k = g_hud > 0 ? g_hud : (double)g_disp_h / sh;   /* screen px per HUD px */
+        /* never larger than the picture: a fixed scale ([hud] scale) in a small window, or full
+           height in a window narrower than the HUD (portrait), shrinks to what fits */
+        if (k * sh > g_disp_h) k = (double)g_disp_h / sh;
+        if (k * sw > g_disp_w) k = (double)g_disp_w / sw;
         double sx = k * bx, sy = k * by;
         if (sw == 320 && sh > 0 && sh * sy <= h + 0.5 && sw * sx <= w + 0.5) {
             HRESULT hr;
@@ -994,6 +1001,7 @@ static void ui_restack_backdrop(void)
     int active, iconic;
     if (!game) return;
     if (GetEnvironmentVariableA("MMCDA_WINDOWED", NULL, 0)) return;
+    if (wm_windowed()) return;   /* Vulkan window: an ordinary window, never topmost */
     iconic = IsIconic(game);
     active = !iconic && GetForegroundWindow() == game;
     /* synchronous when called on the game's own thread (mode switches), so the
@@ -1021,6 +1029,7 @@ static void ui_show_cover(void)
         return;
     GetMonitorInfoA(MonitorFromWindow(game, MONITOR_DEFAULTTONEAREST), &mi);
     g_cover_rect = mi.rcMonitor;
+    if (wm_windowed()) GetWindowRect(game, &g_cover_rect);   /* windowed: freeze just the window */
     scr = GetDC(NULL); mem = CreateCompatibleDC(scr);
     if (g_cover_bmp) DeleteObject(g_cover_bmp);
     g_cover_bmp = CreateCompatibleBitmap(scr, g_cover_rect.right - g_cover_rect.left,
@@ -1044,6 +1053,8 @@ static void ui_hide_cover(void)
 #define G_I16(a)  (*(volatile short *)(a))
 typedef HRESULT (WINAPI *PFN_SETMODE)(void *dd, DWORD w, DWORD h, DWORD bpp);
 
+static void wm_on_mode(int w, int h);   /* winmode.h */
+static int wm_windowed(void);
 static void fit_window(int w, int h)
 {
     HWND wnd = *(HWND *)0x006172A8;
@@ -1053,6 +1064,7 @@ static void fit_window(int w, int h)
     double s, aw, ah;
     if (!wnd || w <= 0 || h <= 0) return;
     g_mode_w = w; g_mode_h = h;
+    if (g_render_vulkan) { wm_on_mode(w, h); return; }   /* winmode.h: fullscreen / window as the player set it */
     if (w * 5 == h * 8) h = w * 3 / 4;   /* 320x200 / 640x400: CRT showed these at 4:3 */
     GetMonitorInfoA(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST), &mi);
     {   /* image size on screen when the client is the whole monitor (borderless) */
@@ -1457,6 +1469,7 @@ static void pacediag(double t_in, double t_out)
 #include "rumble.h"
 #include "sndfix.h"
 #include "intro.h"
+#include "winmode.h"
 #include "cams.h"
 #include "census.h"
 static void interp_note_race(void) { g_race_seen = 1; }
@@ -1505,6 +1518,7 @@ static void install_hooks(void)
     MAYBE("six", install_sixcars());   /* first: moves tables before other hooks copy any code */
     MAYBE("tracks", install_tracks()); /* moves the front-end object table: also before other hooks */
     MAYBE("render", install_render());
+    MAYBE("winmode", install_winmode());
     if (!skip_feature("window")) {
     log_msg(patch_jmp((BYTE *)0x004052C0, mode_expect, 8, set_display_mode_hook)
             ? "window-fit hook installed" : "mode site mismatch, window-fit hook skipped");
