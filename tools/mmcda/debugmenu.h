@@ -299,10 +299,33 @@ static void debugmenu_overlay(void *backbuf)
 
 /* 0x404c10: front-end sprite-list draw. Capture the font, add our lines before the list
  * is consumed. */
+/* ---- Load/Save page (0x40dbc0) with nothing to load ------------------------------------
+ * Outside a League / Knockout in progress the floppy opens the Load page; with no saved
+ * games (GAME1-8.INI) the page closed again at once, so the icon seemed to do nothing.
+ * Say so for two seconds instead. */
+static PFN_VOIDINT g_loadpage_orig;
+static DWORD g_nosave_until;
+static int __cdecl loadpage_hook(void)
+{
+    int before = *(volatile int *)0x005050D8, r = g_loadpage_orig();
+    if (before == 0 && *(volatile int *)0x005050D8 == 2 && *(volatile int *)0x005050E4 == 0 &&
+        *(volatile int *)0x005072F4 == 2) {
+        g_nosave_until = GetTickCount() + 2000;
+        log_msg("menu: Load Game with no saved games");
+    }
+    return r;
+}
+
 static PFN_VOIDINT g_menudraw_orig;
 static int __cdecl menudraw_hook(void)
 {
     font_capture();
+    if (g_nosave_until && GetTickCount() - g_nosave_until > 0x80000000u) {   /* until g_nosave_until */
+        static const char *msg = "No saved games";
+        int i, w = 0;
+        for (i = 0; msg[i]; i++) w += (g_font_ready && g_font[(BYTE)msg[i]].adv) ? g_font[(BYTE)msg[i]].adv : 8;
+        menu_text(160 - w / 2, 112, msg);
+    } else g_nosave_until = 0;
     if (g_dbg_open) debugmenu_draw(menu_text);
     return g_menudraw_orig();
 }
@@ -393,6 +416,7 @@ static void install_debugmenu(void)
     static const BYTE md_expect[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x0C };
     static const BYTE kb_expect[5] = { 0xA1, 0xDC, 0xA1, 0x54, 0x00 };
     static const BYTE rl_expect[6] = { 0x8B, 0x0D, 0xC4, 0xAE, 0x54, 0x00 };
+    static const BYTE lp_expect[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
     int ok = 0;
     {   /* testing: MMCDA_TRACK=<index> pre-selects the track override (world*16 + track-1) */
         char v[8];
@@ -407,6 +431,10 @@ static void install_debugmenu(void)
     if (memcmp((BYTE *)0x00401070, rl_expect, 6) == 0 &&
         (g_raceload_orig = (PFN_VOIDINT)make_trampoline(rl_expect, 6, (BYTE *)0x00401076)) &&
         patch_jmp((BYTE *)0x00401070, rl_expect, 6, raceload_hook)) ok |= 4;
+    if (memcmp((BYTE *)0x0040DBC0, lp_expect, 6) == 0 &&
+        (g_loadpage_orig = (PFN_VOIDINT)make_trampoline(lp_expect, 6, (BYTE *)0x0040DBC6)) &&
+        patch_jmp((BYTE *)0x0040DBC0, lp_expect, 6, loadpage_hook)) ok |= 8;
+    else log_msg("menu: Load/Save page site mismatch, no 'No saved games' notice");
     log_msg("debug menu hooks: menu draw %s, keyboard %s, track override %s",
             ok & 1 ? "ok" : "MISSING", ok & 2 ? "ok" : "MISSING", ok & 4 ? "ok" : "MISSING");
 }
