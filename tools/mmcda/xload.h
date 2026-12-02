@@ -589,10 +589,15 @@ static void x_animset_settime(xanimset_data *d, float t)
             l = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
             if (l > 1e-9f) { q[0] /= l; q[1] /= l; q[2] /= l; q[3] /= l; }
             w = q[0]; x = q[1]; y = q[2]; z = q[3];
-            m_ident(r);   /* row-vector form, as D3DRMMatrixFromQuaternion */
-            r[0][0] = 1 - 2 * (y * y + z * z); r[0][1] = 2 * (x * y + w * z);     r[0][2] = 2 * (x * z - w * y);
-            r[1][0] = 2 * (x * y - w * z);     r[1][1] = 1 - 2 * (x * x + z * z); r[1][2] = 2 * (y * z + w * x);
-            r[2][0] = 2 * (x * z + w * y);     r[2][1] = 2 * (y * z - w * x);     r[2][2] = 1 - 2 * (x * x + y * y);
+            /* The keys turn the other way to the row-vector D3DRMMatrixFromQuaternion form: in the
+               game's models (3D Studio exports) each part's key gives the transpose of that, as
+               the file's own FrameTransformMatrix shows (ham.x: parent key (0.707, 0, -0.707, 0)
+               vs. rest matrix row 0 = (0, 0, -1)). With the other form the giant hammer was held
+               out sideways and swung backwards. */
+            m_ident(r);
+            r[0][0] = 1 - 2 * (y * y + z * z); r[0][1] = 2 * (x * y - w * z);     r[0][2] = 2 * (x * z + w * y);
+            r[1][0] = 2 * (x * y + w * z);     r[1][1] = 1 - 2 * (x * x + z * z); r[1][2] = 2 * (y * z - w * x);
+            r[2][0] = 2 * (x * z - w * y);     r[2][1] = 2 * (y * z + w * x);     r[2][2] = 1 - 2 * (x * x + y * y);
             m_mul(m, m, r);
         } else if (!a->nscl) {
             memcpy(m, a->base, sizeof m);   /* keep the file's rotation and scale */

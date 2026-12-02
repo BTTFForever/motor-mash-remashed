@@ -305,6 +305,20 @@ static void vframe_ref_to_parent(vframe *f, vframe *ref, MAT out)
     m_inv(ipw, pw);
     m_mul(out, rw, ipw);
 }
+/* MMCDA_FRAMETRACE: each game call site of a frame transform method, the first time it is
+   used (with the time), to find which code moves what */
+static void vframe_trace(const char *fn, void *ret, vframe *f, vframe *ref, int type, const float *v)
+{
+    static DWORD sites[256]; static int nsites, on = -1;
+    DWORD ra = (DWORD)ret, i;
+    if (on < 0) on = GetEnvironmentVariableA("MMCDA_FRAMETRACE", NULL, 0) != 0;
+    if (!on || ra < 0x401000 || ra > 0x440000) return;
+    for (i = 0; i < (DWORD)nsites; i++) if (sites[i] == ra) return;
+    if (nsites < 256) sites[nsites++] = ra;
+    log_msg("frametrace %lu: %s from exe %06lX frame %p ref %s type %d v %.3f %.3f %.3f %.3f", GetTickCount(), fn, ra, f,
+            !ref ? "none" : ref == f->parent ? "parent" : ref == f ? "self" : "other", type,
+            v ? v[0] : 0, v ? v[1] : 0, v ? v[2] : 0, v ? v[3] : 0);
+}
 static void vframe_combine(vframe *f, int type, MAT t)
 {
     if (type == 0) memcpy(f->m, t, sizeof(MAT));
@@ -363,6 +377,7 @@ static HRESULT WINAPI vframe_DeleteMoveCallback(vframe *f, RMMOVECB cb, void *ct
 }
 static HRESULT WINAPI vframe_AddTransform(vframe *f, int type, MAT t)
 {
+    { float v4[4] = { t[0][0], t[1][1], t[2][2], t[3][1] }; vframe_trace("AddTransform", _ReturnAddress(), f, NULL, type, v4); }
     vframe_combine(f, type, t);
     vframe_nancheck(f, "AddTransform", (float)type, t[0][0], t[3][0], t[3][1]);
     if (f->m[0][0] != f->m[0][0]) {
@@ -376,6 +391,7 @@ static HRESULT WINAPI vframe_AddTransform(vframe *f, int type, MAT t)
 }
 static HRESULT WINAPI vframe_AddTranslation(vframe *f, int type, float x, float y, float z)
 {
+    { float v4[4] = { x, y, z, 0 }; vframe_trace("AddTranslation", _ReturnAddress(), f, NULL, type, v4); }
     MAT t; m_ident(t); t[3][0] = x; t[3][1] = y; t[3][2] = z;
     vframe_combine(f, type, t);
     vframe_nancheck(f, "AddTranslation", x, y, z, (float)type);
@@ -383,6 +399,7 @@ static HRESULT WINAPI vframe_AddTranslation(vframe *f, int type, float x, float 
 }
 static HRESULT WINAPI vframe_AddScale(vframe *f, int type, float x, float y, float z)
 {
+    { float v4[4] = { x, y, z, 0 }; vframe_trace("AddScale", _ReturnAddress(), f, NULL, type, v4); }
     MAT t; m_ident(t); t[0][0] = x; t[1][1] = y; t[2][2] = z;
     vframe_combine(f, type, t);
     vframe_nancheck(f, "AddScale", x, y, z, (float)type);
@@ -390,6 +407,7 @@ static HRESULT WINAPI vframe_AddScale(vframe *f, int type, float x, float y, flo
 }
 static HRESULT WINAPI vframe_AddRotation(vframe *f, int type, float x, float y, float z, float th)
 {
+    { float v4[4] = { x, y, z, th }; vframe_trace("AddRotation", _ReturnAddress(), f, NULL, type, v4); }
     MAT t; m_rot(t, x, y, z, th);
     vframe_combine(f, type, t);
     vframe_nancheck(f, "AddRotation", x, y, z, th);
@@ -398,6 +416,7 @@ static HRESULT WINAPI vframe_AddRotation(vframe *f, int type, float x, float y, 
 static HRESULT WINAPI vframe_GetTransform(vframe *f, MAT out) { memcpy(out, f->m, sizeof(MAT)); return S_OK; }
 static HRESULT WINAPI vframe_SetPosition(vframe *f, vframe *ref, float x, float y, float z)
 {
+    { float v4[4] = { x, y, z, 0 }; vframe_trace("SetPosition", _ReturnAddress(), f, ref, 0, v4); }
     MAT r;
     float p[3] = { x, y, z };
     vframe_ref_to_parent(f, ref, r);
@@ -424,6 +443,7 @@ static void v3_cross(float o[3], const float a[3], const float b[3])
 }
 static HRESULT WINAPI vframe_SetOrientation(vframe *f, vframe *ref, float dx, float dy, float dz, float ux, float uy, float uz)
 {
+    { float v4[4] = { dx, dy, dz, uy }; vframe_trace("SetOrientation", _ReturnAddress(), f, ref, 0, v4); }
     float z[3] = { dx, dy, dz }, y[3] = { ux, uy, uz }, x[3];
     MAT rot, r;
     int i;
@@ -467,10 +487,26 @@ static HRESULT WINAPI vframe_GetOrientation(vframe *f, vframe *ref, D3DVECTOR *d
     if (up) { up->x = u[0]; up->y = u[1]; up->z = u[2]; }
     return S_OK;
 }
+/* D3DRM: the axis is given in ref's coordinates (NULL = the parent's), and Move turns the frame
+   about it, in the parent's coordinates, about the frame's own position. Kept as an axis in the
+   parent's coordinates. (It used to turn about the frame's own, already tilted, axes: the giant
+   hammer, tilted at rest, swung out sideways instead of forward.) */
 static HRESULT WINAPI vframe_SetRotation(vframe *f, vframe *ref, float x, float y, float z, float th)
 {
-    (void)ref;
-    f->rot_axis[0] = x; f->rot_axis[1] = y; f->rot_axis[2] = z; f->rot_theta = th;
+    float a[3] = { x, y, z };
+    if (ref && ref != f->parent) {
+        MAT r;
+        vframe_ref_to_parent(f, ref, r);
+        r[3][0] = r[3][1] = r[3][2] = 0;
+        m_xform(a, a, r);
+    }
+    if (GetEnvironmentVariableA("MMCDA_ROTTRACE", NULL, 0) && th != 0) {
+        static int n;
+        if (n++ < 40) log_msg("vrm: SetRotation frame %p ref %s axis %.2f %.2f %.2f -> %.2f %.2f %.2f th %.3f from exe+%lX",
+                              f, !ref ? "none" : ref == f->parent ? "parent" : ref == f ? "self" : "other", x, y, z, a[0], a[1], a[2], th,
+                              (DWORD)_ReturnAddress() - 0x400000);
+    }
+    f->rot_axis[0] = a[0]; f->rot_axis[1] = a[1]; f->rot_axis[2] = a[2]; f->rot_theta = th;
     vframe_nancheck(f, "SetRotation", x, y, z, th);
     return S_OK;
 }
@@ -507,10 +543,10 @@ static void vframe_move(vframe *f, float delta)
     if (f->rot_theta != 0) {
         MAT r;
         m_rot(r, f->rot_axis[0], f->rot_axis[1], f->rot_axis[2], f->rot_theta * delta);
-        {   /* rotate about the frame's own origin */
+        {   /* about the axis in the parent's coordinates, about the frame's own position */
             float t[3] = { f->m[3][0], f->m[3][1], f->m[3][2] };
             f->m[3][0] = f->m[3][1] = f->m[3][2] = 0;
-            m_mul(f->m, r, f->m);
+            m_mul(f->m, f->m, r);
             f->m[3][0] = t[0]; f->m[3][1] = t[1]; f->m[3][2] = t[2];
         }
     }
@@ -656,6 +692,7 @@ typedef struct vtex {
     DWORD decal_scale, decal_transparent, decal_tcolor, colors, shades;
     void *gpu;           /* renderer cache */
     DWORD gpu_gen;
+    int smooth;          /* always filtered smooth (VR controller models), whatever the texture option */
 } vtex;
 static void (*g_vrm_tex_free)(vtex *t);    /* renderer: drop the GPU copy */
 static void vtex_destroy(vrmobj *o) { vtex *t = (vtex *)o; if (g_vrm_tex_free) g_vrm_tex_free(t); if (t->surf) vobj_release(&t->surf->hd); }

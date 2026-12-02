@@ -545,8 +545,10 @@ static int vr_inject_input(void)
 /* ---- HUD overlay -> shared memory (once per logic tick) ----------------------------
  * src is the 320-wide overlay surface the game blits over the 3D view with its source
  * colour key (0x407f25); copy it as RGBA with the key made transparent. */
+static void xr_hud_capture(void *src, RECT *sr);
 static void vr_hud_capture(void *src, RECT *sr)
 {
+    xr_hud_capture(src, sr);
     BYTE desc[0x6C];
     void **svt;
     DWORD ck[2], key = 0, rm, gm, bm, bpp;
@@ -573,6 +575,49 @@ static void vr_hud_capture(void *src, RECT *sr)
         }
         g_vr->hud_w = w; g_vr->hud_h = h;
         InterlockedIncrement((volatile LONG *)&g_vr->hud_seq);
+    }
+    ((HRESULT (WINAPI *)(void *, void *))svt[32])(src, NULL);
+}
+
+/* In-game VR (vrxr.h): the race HUD overlay (320 wide, colour key = clear) as RGBA for the
+   panels on the controllers. Not the loading screen (an opaque picture, RACE_INTRO). */
+static void xr_hud_capture(void *src, RECT *sr)
+{
+    BYTE desc[0x6C], *bits;
+    void **svt;
+    DWORD ck[2], key = 0, rm, gm, bm, bpp;
+    int has_key = 0, w, h, x, y, pitch, bgra = g_xr.fmt == VK_FORMAT_B8G8R8A8_SRGB || g_xr.fmt == VK_FORMAT_B8G8R8A8_UNORM;
+    if (!g_xr.ok || !g_xr.hud_buf_ptr || !src || !sr || RACE_INTRO || !g_race_active) return;
+    svt = VT(src);
+    if (((HRESULT (WINAPI *)(void *, DWORD, DWORD *))svt[16])(src, 8, ck) == 0) { key = ck[0]; has_key = 1; }
+    memset(desc, 0, sizeof desc); *(DWORD *)desc = sizeof desc;
+    if (((HRESULT (WINAPI *)(void *, RECT *, void *, DWORD, HANDLE))svt[25])(src, NULL, desc, 0x11, NULL) != 0) return;
+    pitch = *(int *)(desc + 0x10); bits = *(BYTE **)(desc + 0x24); bpp = *(DWORD *)(desc + 0x54);
+    rm = *(DWORD *)(desc + 0x58); gm = *(DWORD *)(desc + 0x5C); bm = *(DWORD *)(desc + 0x60);
+    w = min(sr->right - sr->left, XR_HUD_W); h = min(sr->bottom - sr->top, XR_HUD_H);
+    if (bits && (bpp == 16 || bpp == 32) && w > 0 && h > 0) {
+        uint32_t *out = (uint32_t *)g_xr.hud_buf_ptr;
+        const int ow = XR_HUD_W * XR_HUD_S;
+        memset(out, 0, (size_t)ow * XR_HUD_H * XR_HUD_S * 4);
+        for (y = 0; y < h; y++) {
+            const BYTE *row = bits + (size_t)(sr->top + y) * pitch;
+            uint32_t *o = out + (size_t)y * XR_HUD_S * ow;
+            int r2;
+            for (x = 0; x < w; x++) {
+                DWORD v = bpp == 16 ? ((const WORD *)row)[sr->left + x] : ((const DWORD *)row)[sr->left + x];
+                DWORD r, g, b;
+                if (has_key && v == key) continue;
+                r = mask_chan(v, rm); g = mask_chan(v, gm); b = mask_chan(v, bm);
+                {   /* one HUD pixel -> an S x S block (first row here, the rest copied below) */
+                    uint32_t c = 0xFF000000u | (bgra ? (r << 16 | g << 8 | b) : (b << 16 | g << 8 | r));
+                    int s2;
+                    for (s2 = 0; s2 < XR_HUD_S; s2++) o[x * XR_HUD_S + s2] = c;
+                }
+            }
+            for (r2 = 1; r2 < XR_HUD_S; r2++) memcpy(o + (size_t)r2 * ow, o, (size_t)ow * 4);
+        }
+        g_xr.hud_w = w; g_xr.hud_h = h;
+        InterlockedIncrement((volatile LONG *)&g_xr.hud_seq);
     }
     ((HRESULT (WINAPI *)(void *, void *))svt[32])(src, NULL);
 }

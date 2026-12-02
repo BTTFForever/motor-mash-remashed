@@ -488,7 +488,7 @@ static DWORD WINAPI pad_thread(LPVOID p)
                 sent = c; sent_at = now; sent_gp = gp;
             }
         }
-        if (gp && sdl.RumbleGamepad) {   /* play the newest rumble request, merged with one still running */
+        if ((gp || g_xrpad.on) && sdl.RumbleGamepad) {   /* play the newest rumble request, merged with one still running */
             static LONG seen;
             static DWORD end;
             static float cur_lo, cur_hi;
@@ -514,7 +514,8 @@ static DWORD WINAPI pad_thread(LPVOID p)
                 }
                 if (lo > 1) lo = 1;
                 if (hi > 1) hi = 1;
-                if (!skip && !sdl.RumbleGamepad(gp, (unsigned short)(lo * s * 65535), (unsigned short)(hi * s * 65535), ms)) {
+                if (!skip && g_xrpad.on) xr_haptic(lo * s, hi * s, ms);   /* VR: the Quest controllers too */
+                if (!skip && gp && !sdl.RumbleGamepad(gp, (unsigned short)(lo * s * 65535), (unsigned short)(hi * s * 65535), ms)) {
                     static int nfail;
                     if (nfail++ < 3) log_msg("pad: rumble failed: %s", sdl.GetError());
                 }
@@ -523,6 +524,23 @@ static DWORD WINAPI pad_thread(LPVOID p)
         if (!gp) {
             memset(g_pad.axis, 0, sizeof g_pad.axis); memset(g_pad.button, 0, sizeof g_pad.button);
         }
+        if (g_xrpad.on) {   /* VR (vrxr.h): the Quest controllers, merged with any other pad */
+            for (i = 0; i < PAD_NAXES; i++) {
+                float v = g_xrpad.axis[i];
+                if (fabsf(v) > fabsf(g_pad.axis[i])) g_pad.axis[i] = v;
+            }
+            for (i = 0; i < PAD_NBUTTONS; i++) g_pad.button[i] |= g_xrpad.button[i];
+            {   /* Quest controllers have no D-pad: the left stick pushed clearly up or down is
+                   D-pad up / down (menus, the pause menu; dive / brake in races as the D-pad) */
+                float lx = g_xrpad.axis[0], ly = g_xrpad.axis[1];
+                if (ly < -0.7f && -ly > fabsf(lx) * 1.5f) g_pad.button[11] = 1;
+                if (ly > 0.7f && ly > fabsf(lx) * 1.5f) g_pad.button[12] = 1;
+            }
+            if (!gp) {       /* no other controller: they are the device */
+                lstrcpynA(g_pad.names[PAD_MAXDEV - 1], "Quest Touch", sizeof g_pad.names[0]);
+                g_pad.active = PAD_MAXDEV - 1;
+            }
+        } else if (!gp && g_pad.active == PAD_MAXDEV - 1) g_pad.active = -1;
         InterlockedIncrement(&g_pad.seq);
         Sleep(4);
     }

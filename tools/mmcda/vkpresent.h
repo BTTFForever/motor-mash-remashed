@@ -24,7 +24,7 @@
     X(vkCreateBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkBindBufferMemory) \
     X(vkMapMemory) X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) \
     X(vkFreeMemory) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdBlitImage) \
-    X(vkCmdClearColorImage) X(vkCmdCopyImageToBuffer)
+    X(vkCmdClearColorImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage)
 
 static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
 static PFN_vkCreateInstance vkCreateInstance;
@@ -71,6 +71,10 @@ static struct {
     VkDeviceMemory shot_mem;
     BYTE *shot_ptr;
 } g_vk;
+
+static void vkp_barrier(VkImage img, VkImageLayout from, VkImageLayout to,
+                        VkAccessFlags sa, VkAccessFlags da, VkPipelineStageFlags ss, VkPipelineStageFlags ds);
+#include "vrxr.h"   /* in-game VR (phase 2): [vr] mode = 1 */
 
 static uint32_t vkp_memtype(uint32_t bits, VkMemoryPropertyFlags want)
 {
@@ -178,6 +182,14 @@ static int vkp_make_swapchain(void)
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;   /* vsync; the game paces itself */
+    if (g_xr.wanted) {   /* VR: the headset paces the game (xrWaitFrame); the mirror must not wait too */
+        VkPresentModeKHR pm[8];
+        uint32_t np = 8, k;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surf, &np, pm);
+        for (k = 0; k < np; k++) if (pm[k] == VK_PRESENT_MODE_MAILBOX_KHR) ci.presentMode = pm[k];
+        if (ci.presentMode == VK_PRESENT_MODE_FIFO_KHR)
+            for (k = 0; k < np; k++) if (pm[k] == VK_PRESENT_MODE_IMMEDIATE_KHR) ci.presentMode = pm[k];
+    }
     ci.clipped = VK_TRUE;
     ci.oldSwapchain = old;
     {   /* a window that covers its monitor gets exclusive fullscreen (acquired below) */
@@ -187,7 +199,7 @@ static int vkp_make_swapchain(void)
         MONITORINFO mi = { sizeof mi };
         RECT wr;
         g_vk.fse_swap = 0; g_vk.fse_active = 0;
-        if (g_vk.fse_ok && vkp_fse_wanted() && GetMonitorInfoA(mon, &mi) && GetWindowRect(g_vk.wnd, &wr) && EqualRect(&wr, &mi.rcMonitor)) {
+        if (g_vk.fse_ok && vkp_fse_wanted() && !g_xr.wanted && GetMonitorInfoA(mon, &mi) && GetWindowRect(g_vk.wnd, &wr) && EqualRect(&wr, &mi.rcMonitor)) {
             fi.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT;
             fi.pNext = &wi; wi.hmonitor = mon;
             ci.pNext = &fi;
@@ -249,7 +261,10 @@ static int vkp_init(HWND wnd)
     }
     ici.enabledExtensionCount = caps2 ? 3 : 2;
     ici.ppEnabledExtensionNames = iext;
-    if ((r = vkCreateInstance(&ici, NULL, &g_vk.inst)) != VK_SUCCESS) return vkp_fail("instance", r);
+    g_xr.wanted = xr_init_instance();   /* VR: the runtime creates the instance and device */
+    if (g_xr.wanted) r = xr_create_vk_instance(&ici, &g_vk.inst);
+    else r = vkCreateInstance(&ici, NULL, &g_vk.inst);
+    if (r != VK_SUCCESS) return vkp_fail("instance", r);
 #define X(f) f = (PFN_##f)vkGetInstanceProcAddr(g_vk.inst, #f);
     VKP_FUNCS(X)
 #undef X
@@ -257,6 +272,10 @@ static int vkp_init(HWND wnd)
     sci.hwnd = wnd;
     if ((r = vkCreateWin32SurfaceKHR(g_vk.inst, &sci, NULL, &g_vk.surf)) != VK_SUCCESS) return vkp_fail("surface", r);
     vkEnumeratePhysicalDevices(g_vk.inst, &n, phys);
+    if (g_xr.wanted) {   /* VR: only the GPU the headset uses */
+        VkPhysicalDevice pd = xr_vk_physical(g_vk.inst);
+        if (pd) { phys[0] = pd; n = 1; }
+    }
     for (i = 0; i < n && best < 0; i++) {           /* prefer a discrete GPU, else the first that works */
         VkPhysicalDeviceProperties pp;
         VkQueueFamilyProperties qf[16];
@@ -291,7 +310,11 @@ static int vkp_init(HWND wnd)
     dext[1] = VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME;
     dci.enabledExtensionCount = g_vk.fse_ok ? 2 : 1;
     dci.ppEnabledExtensionNames = dext;
-    if ((r = vkCreateDevice(g_vk.phys, &dci, NULL, &g_vk.dev)) != VK_SUCCESS) return vkp_fail("device", r);
+    if (g_xr.wanted) {
+        g_vk.fse_ok = 0; dci.enabledExtensionCount = 1;   /* no exclusive fullscreen in VR */
+        r = xr_create_vk_device(g_vk.phys, &dci, &g_vk.dev);
+    } else r = vkCreateDevice(g_vk.phys, &dci, NULL, &g_vk.dev);
+    if (r != VK_SUCCESS) return vkp_fail("device", r);
 #define X(f) f = (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f);
     VKP_DFUNCS(X)
 #undef X
@@ -342,6 +365,7 @@ static int vkp_init(HWND wnd)
     }
     g_vk.ok = 1;
     log_msg("vulkan: ready");
+    if (g_xr.wanted && !xr_init_session()) log_msg("vr: no headset session; the game carries on on the monitor");
     return 1;
 }
 
@@ -488,6 +512,7 @@ static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp,
     }
     if (under && !vr_underlay(w, h)) under = NULL;
 
+    xr_frame_begin();   /* VR: waits for the headset's next frame */
     {
         double t0 = now_ms_qpc();
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swap, UINT64_MAX, g_vk.acquired, VK_NULL_HANDLE, &idx);
@@ -495,10 +520,10 @@ static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp,
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
         if (r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) { g_vk.fse_active = 0; log_msg("vulkan: exclusive fullscreen lost"); }
-        vkDeviceWaitIdle(g_vk.dev); vkp_make_swapchain(); vr_make_targets(); vr_end_frame(); return;
+        vkDeviceWaitIdle(g_vk.dev); vkp_make_swapchain(); vr_make_targets(); vr_end_frame(); xr_frame_end(); return;
     }
     if (g_vk.fse_swap && !g_vk.fse_active) vkp_fse_acquire();   /* e.g. back after Alt+Tab */
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vr_end_frame(); return; }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vr_end_frame(); xr_frame_end(); return; }
     vkResetFences(g_vk.dev, 1, &g_vk.fence);
     vkResetCommandBuffer(g_vk.cmd, 0);
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -529,6 +554,7 @@ static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp,
         dx = ((int)g_vk.extent.width - dw) / 2; dy = ((int)g_vk.extent.height - dh) / 2;
     }
     vr_record(g_vk.cmd, idx, dx, dy, dw, dh, w, h);
+    xr_frame_record(g_vk.cmd, g_vk.img[idx], dx, dy, dw, dh);   /* VR: the picture onto the floating screen */
     {   /* debug capture: a file vkshot.req next to mmcda.ini asks for the next frame as vkshot.bmp */
         static DWORD last_check;
         char req[MAX_PATH];
@@ -569,6 +595,7 @@ static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp,
     si.commandBufferCount = 1; si.pCommandBuffers = &g_vk.cmd;
     si.signalSemaphoreCount = 1; si.pSignalSemaphores = &g_vk.done;
     vkQueueSubmit(g_vk.queue, 1, &si, g_vk.fence);
+    xr_frame_end();   /* VR: release the screen image and submit the frame to the headset */
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &g_vk.done;
     pi.swapchainCount = 1; pi.pSwapchains = &g_vk.swap; pi.pImageIndices = &idx;
     {

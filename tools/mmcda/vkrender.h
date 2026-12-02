@@ -75,6 +75,56 @@ static struct {
 } g_vkr;
 
 static int g_vkr_dec_seen, g_vkr_dec_behind, g_vkr_frames_seen;
+
+/* VR (vrxr.h): the race view again in world space, for the headset's eyes. While the race
+   view is drawn for the monitor, each mesh vertex is also kept with its world position (the
+   one the lighting already works out) and its lit colour; world-sized decals (dust, smoke)
+   are kept as a point and a size and turned into quads facing your head when drawn. */
+typedef struct xwb { vtex *tex; int first, count, cull; } xwb;
+typedef struct xwd { vtex *tex; float pos[3], w, h, ox, oy; } xwd;
+static struct {
+    int capture;                        /* this Render is the race view: keep a world copy */
+    int captured;                       /* one race view per frame */
+    rvert *v; int nv, cv;
+    xwb *b; int nb, cb;
+    xwd *d; int nd, cd;
+    int ok;
+    VkRenderPass pass;
+    VkPipelineLayout layout;
+    VkPipeline pipe, pipe_cull;
+    VkBuffer vb, ib; VkDeviceMemory vb_mem, ib_mem; BYTE *vb_ptr, *ib_ptr;
+    int ndraw; struct { vtex *tex; int cull, first, count; } draw[1024];
+} g_xw;
+#define XW_VB_SIZE (24u << 20)
+static volatile int g_xr_capture;       /* vrxr.h: the tabletop is on (the session is running) */
+
+static rvert *xw_alloc(int n, vtex *tex, int cull)
+{
+    xwb *b = g_xw.nb ? &g_xw.b[g_xw.nb - 1] : NULL;
+    if (g_xw.nv + n > (int)(XW_VB_SIZE / sizeof(rvert)) - 4096) return NULL;
+    if (g_xw.nv + n > g_xw.cv) {
+        g_xw.cv = max(g_xw.cv * 2, g_xw.nv + n + 4096);
+        g_xw.v = (rvert *)realloc(g_xw.v, g_xw.cv * sizeof *g_xw.v);
+    }
+    if (!b || b->tex != tex || b->cull != cull || b->first + b->count != g_xw.nv) {
+        if (g_xw.nb == g_xw.cb) { g_xw.cb = g_xw.cb ? g_xw.cb * 2 : 256; g_xw.b = (xwb *)realloc(g_xw.b, g_xw.cb * sizeof *g_xw.b); }
+        b = &g_xw.b[g_xw.nb++];
+        b->tex = tex; VRM_ADDREF(tex); b->first = g_xw.nv; b->count = 0; b->cull = cull;
+    }
+    b->count += n;
+    g_xw.nv += n;
+    return g_xw.v + g_xw.nv - n;
+}
+
+static void xw_decal(vtex *t, const float pos[3], float w, float h, float ox, float oy)
+{
+    xwd *d;
+    if (g_xw.nd == g_xw.cd) { g_xw.cd = g_xw.cd ? g_xw.cd * 2 : 128; g_xw.d = (xwd *)realloc(g_xw.d, g_xw.cd * sizeof *g_xw.d); }
+    d = &g_xw.d[g_xw.nd++];
+    d->tex = t; VRM_ADDREF(t);
+    d->pos[0] = pos[0]; d->pos[1] = pos[1]; d->pos[2] = pos[2];
+    d->w = w; d->h = h; d->ox = ox; d->oy = oy;
+}
 #define VR_VB_SIZE (16u << 20)
 #define VR_UP_SIZE (16u << 20)
 
@@ -349,6 +399,10 @@ static long vr_stage_texture(vtex *t, int *keyed)
     if (g_vkr.up_used + need > VR_UP_SIZE) return -1;
     d = (DWORD *)(g_vkr.up_ptr + g_vkr.up_used);
     *keyed = 0;
+    if (s->bpp == 32) {   /* already BGRA (the VR controller models) */
+        for (y = 0; y < h; y++) memcpy(d + (size_t)y * w, s->bits + (size_t)y * s->pitch, (size_t)w * 4);
+        h = 0;
+    }
     for (y = 0; y < h; y++) {
         const BYTE *row = s->bits + (size_t)y * s->pitch;
         for (x = 0; x < w; x++) {
@@ -411,6 +465,7 @@ static vkt *vr_texture(VkCommandBuffer cmd, vtex *t)
 {
     vkt *k;
     vsurf *s;
+    int filter = t && t->smooth ? 1 : g_vr_filter;
     if (!t || !(s = t->surf) || !s->bits) return &g_vkr.white;
     k = (vkt *)t->gpu;
     if (k && (k->w != s->w || k->h != s->h)) { vr_free_texture(k); free(k); k = NULL; t->gpu = NULL; }
@@ -419,17 +474,17 @@ static vkt *vr_texture(VkCommandBuffer cmd, vtex *t)
         k->w = s->w; k->h = s->h;
         if (!vr_image(k->w, k->h, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                       VK_IMAGE_ASPECT_COLOR_BIT, &k->img, &k->mem, &k->view)) { free(k); return &g_vkr.white; }
-        k->filter = g_vr_filter;
+        k->filter = filter;
         vr_set_texture_desc(k, k->filter ? g_vkr.smp_tex_smooth : g_vkr.smp_tex);
         k->gen = s->gen - 1;
         t->gpu = k;
     }
-    if (k->filter != g_vr_filter && k->set) {   /* the texture option changed: point the set at the other sampler */
+    if (k->filter != filter && k->set) {   /* the texture option changed: point the set at the other sampler */
         static int idle_gen = -1;
         VkDescriptorImageInfo ii;
         VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         if (idle_gen != g_vr_filter) { vkDeviceWaitIdle(g_vk.dev); idle_gen = g_vr_filter; }   /* sets may be in use */
-        k->filter = g_vr_filter;
+        k->filter = filter;
         ii.sampler = k->filter ? g_vkr.smp_tex_smooth : g_vkr.smp_tex; ii.imageView = k->view;
         ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         w.dstSet = k->set; w.dstBinding = 0; w.descriptorCount = 1;
@@ -579,13 +634,14 @@ static void vr_draw_mesh(rctx *c, vmb *mb, MAT world)
         xgroup *g = &geo->g[gi];
         vtex *tex = (vtex *)(g->tex ? g->tex : mb->texture);
         rbatch *b;
-        rvert *v;
+        rvert *v, *xv;
         float base[3];
         if (!g->nv) continue;
         if (!(v = vr_alloc(g->nv))) return;
         g_vkr.nv -= g->nv;                       /* re-reserve after picking the batch */
         b = vr_target(c->vp, tex, c->fog, c->fog_col, !g_vr_backfaces);
         v = vr_alloc(g->nv);
+        xv = g_xw.capture ? xw_alloc(g->nv, tex, !g_vr_backfaces) : NULL;
         base[0] = g->col[0]; base[1] = g->col[1]; base[2] = g->col[2];
         if (mb->color != 0xFFFFFFFF && !g->tex) {
             base[0] = ((mb->color >> 16) & 255) / 255.f; base[1] = ((mb->color >> 8) & 255) / 255.f; base[2] = (mb->color & 255) / 255.f;
@@ -624,6 +680,10 @@ static void vr_draw_mesh(rctx *c, vmb *mb, MAT world)
             } else memcpy(col, base, sizeof col);
             v[i].col = vr_pack(col, 1);
             v[i].fog = vr_fogp(c, pc);
+            if (xv) {                            /* VR: the same vertex at its world position */
+                xv[i] = v[i];
+                xv[i].p[0] = pw[0]; xv[i].p[1] = pw[1]; xv[i].p[2] = pw[2]; xv[i].p[3] = 1; xv[i].fog = 1;
+            }
         }
         b->count += g->nv;
     }
@@ -640,6 +700,8 @@ static void vr_draw_decal(rctx *c, vtex *t, MAT world)
     g_vkr_dec_seen++;
     if (!t->surf) return;
     tw = t->surf->w; th = t->surf->h;
+    if (g_xw.capture && t->decal_scale && world[3][0] == world[3][0] && world[3][1] == world[3][1] && world[3][2] == world[3][2])
+        xw_decal(t, world[3], t->decal_w, t->decal_h, (float)t->decal_x / tw * t->decal_w, (float)t->decal_y / th * t->decal_h);
     /* the decal sits at the frame origin: take it straight from the translation row, as
        D3DRM does. The game lets dust frames' scale compound every tick (AddScale AFTER,
        x40), which overflows to infinity, and 0 * inf in a full transform would be NaN. */
@@ -660,6 +722,12 @@ static void vr_draw_decal(rctx *c, vtex *t, MAT world)
             log_msg("vkr: decal %p tex %dx%d bpp %d ck %d/%lX size %.2f x %.2f scale %lu origin %ld,%ld transp %lu col %08lX cam %.1f %.1f %.1f",
                     t, tw, th, t->surf->bpp, t->surf->has_ck, t->surf->ck_src.dwColorSpaceLowValue, t->decal_w, t->decal_h,
                     t->decal_scale, t->decal_x, t->decal_y, t->decal_transparent, t->decal_tcolor, p[0], p[1], p[2]);
+    }
+    if (g_xw.capture && !t->decal_scale && p[2] > c->n) {
+        /* VR: a pixel-sized decal (its size on the monitor stays the same at any distance) gets
+           the world size it has on the monitor now */
+        float k = (c->r - c->l) / c->vp->w * p[2], kh = (c->t - c->b) / c->vp->h * p[2];
+        xw_decal(t, world[3], tw * k, th * kh, t->decal_x * k, t->decal_y * kh);
     }
     if (p[2] <= c->n) { g_vkr_dec_behind++; return; }
     if (t->decal_scale) {           /* world-sized: decal_w x decal_h units */
@@ -805,7 +873,11 @@ static void vr_on_render_body(vrmvp *vp, vframe *scene)
     {   /* scene is drawn with its parents' transform */
         MAT pw;
         vframe_world(scene->parent, pw);
+        g_xw.capture = g_xr_capture && g_race_active && !vr_race_intro() && !g_xw.captured && vp->w >= 200;
+        if (g_xw.capture) { memcpy(g_xr_cam, cw, sizeof g_xr_cam); g_xr_cam_ok = 1; }   /* VR camera views */
         vr_draw_frame(&c, scene, pw, 0);
+        if (g_xw.capture) g_xw.captured = 1;
+        g_xw.capture = 0;
     }
 }
 
@@ -815,6 +887,9 @@ static void vr_end_frame(void)
     int i;
     for (i = 0; i < g_vkr.nb; i++) VRM_RELEASE(g_vkr.b[i].tex);
     g_vkr.nb = 0; g_vkr.nv = 0;
+    for (i = 0; i < g_xw.nb; i++) VRM_RELEASE(g_xw.b[i].tex);
+    for (i = 0; i < g_xw.nd; i++) VRM_RELEASE(g_xw.d[i].tex);
+    g_xw.nb = g_xw.nv = g_xw.nd = 0; g_xw.captured = 0;
     g_vkr.have_under = 0;
 }
 
@@ -1048,6 +1123,256 @@ static void vr_record_body(VkCommandBuffer cmd, uint32_t idx, int dx, int dy, in
         vkCmdPushConstants(cmd, g_vkr.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, fogc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkr.layout, 0, 1, &g_vkr.overlay.set, 0, NULL);
         vkCmdDraw(cmd, 6, 1, n2d, 0);
+    }
+    vkCmdEndRenderPass(cmd);
+}
+
+/* untextured triangles in world space (the controllers), added to the world copy */
+/* a texture of our own (BGRA pixels, kept): the VR controller models */
+static vtex *vr_xr_make_tex(BYTE *bgra, int w, int h)
+{
+    vsurf *s = (vsurf *)calloc(1, sizeof *s);
+    vtex *t = (vtex *)calloc(1, sizeof *t);
+    int i;
+    if (!s || !t) { free(s); free(t); return NULL; }
+    for (i = 0; i < w * h; i++) bgra[i * 4 + 3] = 255;   /* opaque */
+    s->w = w; s->h = h; s->bpp = 32; s->pitch = w * 4; s->bits = bgra; s->gen = 1;
+    t->o.ref = 1 << 30;            /* never freed */
+    t->surf = s; t->smooth = 1;
+    return t;
+}
+
+/* textured triangles (the controller models): world positions, texture coordinates, colours */
+static void vr_xr_add_tex(const float (*xyz)[3], const float (*uv)[2], const DWORD *col, int n, vtex *tex)
+{
+    rvert *v = xw_alloc(n, tex, 0);
+    int i;
+    if (!v) return;
+    for (i = 0; i < n; i++) {
+        v[i].p[0] = xyz[i][0]; v[i].p[1] = xyz[i][1]; v[i].p[2] = xyz[i][2]; v[i].p[3] = 1;
+        v[i].uv[0] = uv[i][0]; v[i].uv[1] = uv[i][1]; v[i].col = col[i]; v[i].fog = 1;
+    }
+}
+
+static void vr_xr_add(const float (*xyz)[3], const DWORD *col, int n)
+{
+    rvert *v = xw_alloc(n, NULL, 0);
+    int i;
+    if (!v) return;
+    for (i = 0; i < n; i++) {
+        v[i].p[0] = xyz[i][0]; v[i].p[1] = xyz[i][1]; v[i].p[2] = xyz[i][2]; v[i].p[3] = 1;
+        v[i].uv[0] = v[i].uv[1] = 0; v[i].col = col[i]; v[i].fog = 1;
+    }
+}
+
+/* ---- VR (vrxr.h): drawing the world copy for one eye ---- */
+static VkPipeline xw_pipeline(int cull)
+{
+    VkShaderModuleCreateInfo smi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    VkShaderModule vs, ps;
+    VkPipelineShaderStageCreateInfo st[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO },
+                                              { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
+    VkVertexInputBindingDescription vb = { 0, sizeof(rvert), VK_VERTEX_INPUT_RATE_VERTEX };
+    VkVertexInputAttributeDescription va[4] = {
+        { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32_SFLOAT, 16 },
+        { 2, 0, VK_FORMAT_B8G8R8A8_UNORM, 24 }, { 3, 0, VK_FORMAT_R32_SFLOAT, 28 } };
+    VkPipelineVertexInputStateCreateInfo vis = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ias = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    VkPipelineViewportStateCreateInfo vps = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    VkPipelineColorBlendAttachmentState cba = { 0 };
+    VkPipelineColorBlendStateCreateInfo cbs = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dys = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    VkGraphicsPipelineCreateInfo pci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    VkPipeline p = 0;
+    char v[8] = "";
+    smi.codeSize = sizeof k_vs_vr_spv; smi.pCode = k_vs_vr_spv;
+    vkCreateShaderModule(g_vk.dev, &smi, NULL, &vs);
+    smi.codeSize = sizeof k_ps_spv; smi.pCode = k_ps_spv;
+    vkCreateShaderModule(g_vk.dev, &smi, NULL, &ps);
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vs; st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = ps; st[1].pName = "main";
+    vis.vertexBindingDescriptionCount = 1; vis.pVertexBindingDescriptions = &vb;
+    vis.vertexAttributeDescriptionCount = 4; vis.pVertexAttributeDescriptions = va;
+    ias.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    vps.viewportCount = 1; vps.scissorCount = 1;
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+    /* the world is mirrored once (the game is left-handed, OpenXR right-handed) and the
+       projection flips y: the same winding as the monitor's pass. MMCDA_VRCCW=1 flips it. */
+    rs.frontFace = GetEnvironmentVariableA("MMCDA_VRCCW", v, sizeof v) && atoi(v) ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+    rs.lineWidth = 1;
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ds.depthTestEnable = 1; ds.depthWriteEnable = 1; ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    cba.colorWriteMask = 0xF;
+    cbs.attachmentCount = 1; cbs.pAttachments = &cba;
+    dys.dynamicStateCount = 2; dys.pDynamicStates = dyn;
+    pci.stageCount = 2; pci.pStages = st;
+    pci.pVertexInputState = &vis; pci.pInputAssemblyState = &ias; pci.pViewportState = &vps;
+    pci.pRasterizationState = &rs; pci.pMultisampleState = &ms; pci.pDepthStencilState = &ds;
+    pci.pColorBlendState = &cbs; pci.pDynamicState = &dys;
+    pci.layout = g_xw.layout; pci.renderPass = g_xw.pass;
+    if (vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &pci, NULL, &p) != VK_SUCCESS) log_msg("vr: pipeline failed");
+    return p;
+}
+
+/* the eyes' render pass (colour: the UNORM view of the eye image; depth), layout, pipelines */
+static VkRenderPass vr_xr_init(VkFormat color)
+{
+    VkAttachmentDescription at[2] = { 0 };
+    VkAttachmentReference cr = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }, dr = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription sp = { 0 };
+    VkSubpassDependency dep = { 0 };
+    VkRenderPassCreateInfo rpi = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+    VkPushConstantRange pcr[2] = { { VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16 }, { VK_SHADER_STAGE_VERTEX_BIT, 16, 64 } };
+    VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    if (g_xw.ok) return g_xw.pass;
+    if (!g_vkr.ok) return VK_NULL_HANDLE;
+    at[0].format = color; at[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    at[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; at[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; at[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    at[1] = at[0];
+    at[1].format = VK_FORMAT_D32_SFLOAT; at[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sp.colorAttachmentCount = 1; sp.pColorAttachments = &cr; sp.pDepthStencilAttachment = &dr;
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL; dep.dstSubpass = 0;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    dep.dstStageMask = dep.srcStageMask;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    rpi.attachmentCount = 2; rpi.pAttachments = at; rpi.subpassCount = 1; rpi.pSubpasses = &sp;
+    rpi.dependencyCount = 1; rpi.pDependencies = &dep;
+    if (vkCreateRenderPass(g_vk.dev, &rpi, NULL, &g_xw.pass) != VK_SUCCESS) return VK_NULL_HANDLE;
+    pli.setLayoutCount = 1; pli.pSetLayouts = &g_vkr.dsl;
+    pli.pushConstantRangeCount = 2; pli.pPushConstantRanges = pcr;
+    if (vkCreatePipelineLayout(g_vk.dev, &pli, NULL, &g_xw.layout) != VK_SUCCESS) return VK_NULL_HANDLE;
+    g_xw.pipe = xw_pipeline(0);
+    g_xw.pipe_cull = xw_pipeline(1);
+    if (!vr_buffer(XW_VB_SIZE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &g_xw.vb, &g_xw.vb_mem, &g_xw.vb_ptr)) return VK_NULL_HANDLE;
+    if (!vr_buffer(XW_VB_SIZE / sizeof(rvert) * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &g_xw.ib, &g_xw.ib_mem, &g_xw.ib_ptr)) return VK_NULL_HANDLE;
+    g_xw.ok = 1;
+    log_msg("vr: world renderer ready");
+    return g_xw.pass;
+}
+
+/* Once a frame, before the eyes (outside a render pass): textures up to date, decals turned
+   to face the head (head: world position; up: world up), vertices and grouped indices into
+   the GPU buffers. Returns the number of draws (0 = nothing captured). */
+static int vr_xr_prepare(VkCommandBuffer cmd, const float head[3])
+{
+    int i, j, n0;
+    DWORD *ib;
+    int out = 0;
+    if (!g_xw.ok || !g_xw.nv) return 0;
+    for (i = 0; i < g_xw.nb; i++) vr_texture(cmd, g_xw.b[i].tex);
+    n0 = g_xw.nv;
+    for (i = 0; i < g_xw.nd; i++) {            /* decals: upright quads facing the head */
+        xwd *d = &g_xw.d[i];
+        float dir[3] = { d->pos[0] - head[0], 0, d->pos[2] - head[2] }, rt[3], l, c[4][3];
+        float full[3] = { d->pos[0] - head[0], d->pos[1] - head[1], d->pos[2] - head[2] }, fl, n[3], dn[3], dl;
+        static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+        static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+        rvert *v;
+        int k;
+        vr_texture(cmd, d->tex);
+        l = sqrtf(dir[0] * dir[0] + dir[2] * dir[2]);
+        fl = sqrtf(full[0] * full[0] + full[1] * full[1] + full[2] * full[2]);
+        if (fl < 1e-3f) continue;
+        if (l < 1e-3f) { rt[0] = 1; rt[1] = 0; rt[2] = 0; }      /* straight below: any across */
+        else { rt[0] = dir[2] / l; rt[1] = 0; rt[2] = -dir[0] / l; }   /* horizontal, across the line of sight */
+        n[0] = full[0] / fl; n[1] = full[1] / fl; n[2] = full[2] / fl;
+        /* the sprite's down axis: world down (+y) tipped back to face the head, as the flat game's
+           sprites face the screen (upright ones looked edge-on from above) */
+        dn[0] = -n[0] * n[1]; dn[1] = 1 - n[1] * n[1]; dn[2] = -n[2] * n[1];
+        dl = sqrtf(dn[0] * dn[0] + dn[1] * dn[1] + dn[2] * dn[2]);
+        if (dl < 1e-3f) { dn[0] = -rt[2]; dn[1] = 0; dn[2] = rt[0]; }   /* looking straight down */
+        else { dn[0] /= dl; dn[1] /= dl; dn[2] /= dl; }
+        for (k = 0; k < 4; k++) {
+            float x = (k == 1 || k == 2) ? d->w - d->ox : -d->ox, y = (k >= 2) ? d->oy - d->h : d->oy;
+            /* pulled towards the head by half its width (it stands half inside the ground) */
+            c[k][0] = d->pos[0] + rt[0] * x + dn[0] * y - n[0] * d->w * 0.5f;
+            c[k][1] = d->pos[1] + dn[1] * y - n[1] * d->w * 0.5f;
+            c[k][2] = d->pos[2] + rt[2] * x + dn[2] * y - n[2] * d->w * 0.5f;
+        }
+        if (!(v = xw_alloc(6, d->tex, 0))) break;
+        for (k = 0; k < 6; k++) {
+            v[k].p[0] = c[order[k]][0]; v[k].p[1] = c[order[k]][1]; v[k].p[2] = c[order[k]][2]; v[k].p[3] = 1;
+            v[k].uv[0] = uv[order[k]][0]; v[k].uv[1] = uv[order[k]][1];
+            v[k].col = 0xFFFFFFFF; v[k].fog = 1;
+        }
+    }
+    (void)n0;
+    memcpy(g_xw.vb_ptr, g_xw.v, g_xw.nv * sizeof(rvert));
+    /* group the batches by texture and culling into indexed draws */
+    ib = (DWORD *)g_xw.ib_ptr;
+    g_xw.ndraw = 0;
+    for (i = 0; i < g_xw.nb; i++) {
+        xwb *b = &g_xw.b[i];
+        int g = -1;
+        if (!b->count) continue;
+        for (j = 0; j < g_xw.ndraw; j++) if (g_xw.draw[j].tex == b->tex && g_xw.draw[j].cull == b->cull) { g = j; break; }
+        if (g < 0) {
+            if (g_xw.ndraw >= 1024) continue;
+            g = g_xw.ndraw++;
+            g_xw.draw[g].tex = b->tex; g_xw.draw[g].cull = b->cull; g_xw.draw[g].first = 0; g_xw.draw[g].count = 0;
+        }
+        b->first = b->first;      /* (kept) */
+        g_xw.draw[g].count += b->count;
+    }
+    /* lay the groups out one after another */
+    for (j = 0; j < g_xw.ndraw; j++) { g_xw.draw[j].first = out; out += g_xw.draw[j].count; g_xw.draw[j].count = 0; }
+    for (i = 0; i < g_xw.nb; i++) {
+        xwb *b = &g_xw.b[i];
+        int c;
+        if (!b->count) continue;
+        for (j = 0; j < g_xw.ndraw; j++) if (g_xw.draw[j].tex == b->tex && g_xw.draw[j].cull == b->cull) break;
+        if (j == g_xw.ndraw) continue;
+        for (c = 0; c < b->count; c++) ib[g_xw.draw[j].first + g_xw.draw[j].count + c] = b->first + c;
+        g_xw.draw[j].count += b->count;
+    }
+    return g_xw.ndraw;
+}
+
+/* one eye: render pass into fb (w x h), matrix m (column-major, world -> clip) */
+static void vr_xr_eye(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, const float m[16])
+{
+    VkRenderPassBeginInfo rb = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    VkClearValue cv[2];
+    VkViewport vpt = { 0, 0, (float)w, (float)h, 0, 1 };
+    VkRect2D sc = { { 0, 0 }, { w, h } };
+    VkDeviceSize zero = 0;
+    float fogc[4] = { 0, 0, 0, 1 };
+    VkPipeline cur = VK_NULL_HANDLE;
+    VkDescriptorSet cur_set = VK_NULL_HANDLE;
+    int i;
+    memset(cv, 0, sizeof cv);                 /* transparent: the layers behind show through */
+    cv[1].depthStencil.depth = 1;
+    rb.renderPass = g_xw.pass; rb.framebuffer = fb;
+    rb.renderArea.extent.width = w; rb.renderArea.extent.height = h;
+    rb.clearValueCount = 2; rb.pClearValues = cv;
+    vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdSetViewport(cmd, 0, 1, &vpt);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindVertexBuffers(cmd, 0, 1, &g_xw.vb, &zero);
+    vkCmdBindIndexBuffer(cmd, g_xw.ib, 0, VK_INDEX_TYPE_UINT32);
+    for (i = 0; i < g_xw.ndraw; i++) {
+        VkPipeline pp = g_xw.draw[i].cull ? g_xw.pipe_cull : g_xw.pipe;
+        vtex *t = g_xw.draw[i].tex;
+        vkt *k = (t && t->gpu && ((vkt *)t->gpu)->set) ? (vkt *)t->gpu : &g_vkr.white;
+        if (pp != cur) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pp);
+            vkCmdPushConstants(cmd, g_xw.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, fogc);
+            vkCmdPushConstants(cmd, g_xw.layout, VK_SHADER_STAGE_VERTEX_BIT, 16, 64, m);
+            cur = pp; cur_set = VK_NULL_HANDLE;
+        }
+        if (k->set != cur_set) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_xw.layout, 0, 1, &k->set, 0, NULL);
+            cur_set = k->set;
+        }
+        vkCmdDrawIndexed(cmd, g_xw.draw[i].count, 1, g_xw.draw[i].first, 0, 0);
     }
     vkCmdEndRenderPass(cmd);
 }
