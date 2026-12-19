@@ -474,6 +474,14 @@ static volatile int g_hud_edges = 1;
  * the 320-wide overlay: portraits x<88, start lights 88..230, lap counter and timer
  * x>=230 (lap top half, timer bottom half). */
 #define HUD_SPLIT_L 88
+/* Knockout and Team Play (race modes 1, 3) draw the portraits further right: their weapon icons
+   reach x 95 / 107 and were cut at 88, the other half landing mid-screen. Past the start lights
+   (0x634f28 set while they show, from x 96) nothing else is drawn left of 114 (pause menu). */
+static int hud_split_l(void)
+{
+    int mode = *(volatile int *)0x00634C20;
+    return (mode == 1 || mode == 3) && *(volatile int *)0x00634F28 == 0 ? 112 : HUD_SPLIT_L;
+}
 #define HUD_SPLIT_R 230
 
 static HRESULT hud_piece(PFN_BLT blt, void *dst, const RECT *dr, void *src, const RECT *sr,
@@ -689,8 +697,8 @@ static HRESULT WINAPI hud_blt_inner(void *dst, RECT *dr, void *src, RECT *sr, DW
                the overlay can still be 240 (six cars draw portraits below 200), so the
                timer column ends at row 200 there */
             int rb = (*(volatile short *)0x006302BC == 0 && sh > 200) ? 200 : sh;
-            hr = hud_piece(blt, dst, &r, src, sr, fl, fx, sx, sy, 0, 0, HUD_SPLIT_L, sh, 0, 1);
-            if (hr == 0) hr = hud_piece(blt, dst, &r, src, sr, fl, fx, sx, sy, HUD_SPLIT_L, 0, HUD_SPLIT_R, rb, 1, 0);
+            hr = hud_piece(blt, dst, &r, src, sr, fl, fx, sx, sy, 0, 0, hud_split_l(), sh, 0, 1);
+            if (hr == 0) hr = hud_piece(blt, dst, &r, src, sr, fl, fx, sx, sy, hud_split_l(), 0, HUD_SPLIT_R, rb, 1, 0);
             if (hr == 0) hr = hud_piece(blt, dst, &r, src, sr, fl, fx, sx, sy, HUD_SPLIT_R, 0, sw, rb / 2, 2, 0);
             if (hr == 0) hr = hud_piece(blt, dst, &r, src, sr, fl, fx, sx, sy, HUD_SPLIT_R, rb / 2, sw, rb, 2, 2);
             return hr;

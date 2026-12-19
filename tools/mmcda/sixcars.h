@@ -423,7 +423,10 @@ static void __cdecl laptime_hook(void)
  * Sprites are 4-bit images in the slot table at 0x48F378 (0x410 per slot: header, pixels,
  * 16-colour palette (565 in the low word), width, height). Two new rosettes are built from
  * the 4th one (purple and grey ribbon, digit redrawn) in free slots near the end of the table,
- * and a stub at 0x402925 uses them for places 4 and 5. */
+ * and a stub at 0x402925 uses them for places 4 and 5.
+ * The points display of Knockout and Team Play (race modes 1 and 3) jumps into the middle of
+ * the replaced code: 0x4027BA -> 0x402929, its last instruction (push eax). That landed inside
+ * our jump and crashed every such race at the start, so 0x4027BA gets its own push + jump. */
 #define SPR_REC(s)   ((BYTE *)0x0048F378 + (s) * 0x410)
 #define RIB_SLOT0    0x1C0
 static BYTE g_rib_pix[2][16 * 24 / 2];
@@ -472,8 +475,10 @@ static void six_install_ribbon_stub(void)
 {
     static const BYTE expect[5] = { 0x6A, 0x14, 0x03, 0xC2, 0x50 };   /* push 14h; add eax,edx; push eax */
     BYTE *st, *site = (BYTE *)0x00402925;
+    static const BYTE expect2[5] = { 0xE9, 0x6A, 0x01, 0x00, 0x00 };  /* jmp 0x402929 */
+    BYTE *site2 = (BYTE *)0x004027BA, *st2;
     DWORD old, tbl = (DWORD)g_rib_slot - 16;
-    if (memcmp(site, expect, 5) != 0) { log_msg("six: rosette site mismatch"); return; }
+    if (memcmp(site, expect, 5) != 0 || memcmp(site2, expect2, 5) != 0) { log_msg("six: rosette site mismatch"); return; }
     st = (BYTE *)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (!st) return;
     {
@@ -494,6 +499,13 @@ static void six_install_ribbon_stub(void)
         memcpy(st, c, sizeof c);
         *(INT32 *)(st + sizeof c - 4) = (INT32)(0x0040292A - (DWORD)(st + sizeof c));
     }
+    st2 = st + 48;                        /* push eax; jmp 0x40292A */
+    st2[0] = 0x50; st2[1] = 0xE9;
+    *(INT32 *)(st2 + 2) = (INT32)(0x0040292A - (DWORD)(st2 + 6));
+    VirtualProtect(site2, 5, PAGE_EXECUTE_READWRITE, &old);
+    *(INT32 *)(site2 + 1) = (INT32)(st2 - (site2 + 5));
+    VirtualProtect(site2, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site2, 5);
     VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old);
     site[0] = 0xE9;
     *(INT32 *)(site + 1) = (INT32)(st - (site + 5));

@@ -1245,12 +1245,12 @@ static void xr_frame_end(void)
                 float yaw = atan2f(dx, dz), pitch = -atan2f(dy, sqrtf(dx * dx + dz * dz));   /* +z towards the head */
                 float sy = sinf(yaw * 0.5f), cy = cosf(yaw * 0.5f), sx = sinf(pitch * 0.5f), cx = cosf(pitch * 0.5f);
                 XrCompositionLayerQuad *hq1 = &hq[k++];
-                xr_hud_quad(hq1, g_xr.local, h ? 230 : 0, 0, h ? 90 : 88, rb, 0.16f, px, py, pz, 0);
+                xr_hud_quad(hq1, g_xr.local, h ? 230 : 0, 0, h ? 90 : hud_split_l(), rb, 0.16f, px, py, pz, 0);
                 hq1->pose.orientation.x = cy * sx; hq1->pose.orientation.y = sy * cx;   /* yaw(y) * pitch(x) */
                 hq1->pose.orientation.z = -sy * sx; hq1->pose.orientation.w = cy * cx;
             }
             if (g_xr.mode)
-                xr_hud_quad(&hq[k++], g_xr.local, 88, 0, 142, rb * 3 / 4, 0.68f, 0, 0.05f, -1.5f, 0);
+                xr_hud_quad(&hq[k++], g_xr.local, hud_split_l(), 0, 230 - hud_split_l(), rb * 3 / 4, 0.68f, 0, 0.05f, -1.5f, 0);
             while (k > 0) layers[ei.layerCount++] = (const XrCompositionLayerBaseHeader *)&hq[--k];
         }
         if (overlay) layers[ei.layerCount++] = (const XrCompositionLayerBaseHeader *)&q;
