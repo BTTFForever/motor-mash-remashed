@@ -290,6 +290,10 @@ static int vkp_init(HWND wnd)
                     g_vk.phys = phys[i]; g_vk.qfam = q;
                     if (pp.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) best = (int)i;
                     log_msg("vulkan: using %s", pp.deviceName);
+                    if (pp.vendorID == 0x10DE)   /* NVIDIA packs its own way: 610.88 */
+                        snprintf(g_gpu_name, sizeof g_gpu_name, "%s, driver %u.%02u", pp.deviceName, pp.driverVersion >> 22, (pp.driverVersion >> 14) & 0xFF);
+                    else snprintf(g_gpu_name, sizeof g_gpu_name, "%s, driver %u.%u.%u (%08X)", pp.deviceName, VK_VERSION_MAJOR(pp.driverVersion),
+                                  VK_VERSION_MINOR(pp.driverVersion), VK_VERSION_PATCH(pp.driverVersion), pp.driverVersion);
                 }
                 break;
             }

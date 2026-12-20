@@ -13,6 +13,7 @@
 struct ta_mem { volatile LONG magic, ticks, race, drawall; DWORD hash[TA_MAX]; };
 static struct ta_mem *g_ta;
 static double g_speed = 1.0;
+static int g_crashtest;   /* MMCDA_CRASHTEST: see crashlog.h */
 
 static DWORD ta_scale(DWORD now, DWORD *base)
 {
@@ -29,6 +30,7 @@ static void testaid_init(void)
 {
     char v[32];
     if (GetEnvironmentVariableA("MMCDA_SPEED", v, sizeof v) && atof(v) > 1.0) g_speed = min(atof(v), 100.0);
+    if (GetEnvironmentVariableA("MMCDA_CRASHTEST", v, sizeof v)) g_crashtest = atoi(v);
     if (GetEnvironmentVariableA("MMCDA_MULTI", v, sizeof v) && !memcmp((void *)0x00454C24, "MotorMash_DX", 13))
         snprintf((char *)0x00454C24, 13, "MM_%08lX", GetCurrentProcessId());   /* its mutex */
     if (GetEnvironmentVariableA("MMCDA_TESTMEM", v, sizeof v)) {
@@ -55,6 +57,7 @@ static void testaid_tick(int racing)
     int i, k;
     DWORD h = 2166136261u;
     static const int at[] = { 0x338, 0x368, 0x384, 0x388, 0x38C, 0x3C0 };   /* car, heading, place, speed */
+    if (g_crashtest && !--g_crashtest) *(volatile int *)8 = 1;
     if (!g_ta) return;
     if (racing) {
         for (i = 0; i < *(int *)0x00634C00 && i < 6; i++)

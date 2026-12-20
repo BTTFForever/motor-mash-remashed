@@ -85,10 +85,20 @@ static void render_menu_poll(void);   /* render.h */
 static void interp_on_viewport(void *vp);
 static void interp_on_teardown(void);
 
+#define MM_VERSION "1.4 (development)"   /* in crash reports; set for each release */
+#define LOG_RING 60
+static char g_log_ring[LOG_RING][200];   /* the last messages, for a crash report, logging on or not */
+static volatile LONG g_log_n;
+static double g_start_ms;
+static char g_gpu_name[128] = "?";
+static DWORD g_main_thread;
 static void log_msg(const char *fmt, ...)
 {
     char path[MAX_PATH], buf[512];
     va_list ap; FILE *f;
+    va_start(ap, fmt);
+    vsnprintf(g_log_ring[(unsigned)(InterlockedIncrement(&g_log_n) - 1) % LOG_RING], sizeof g_log_ring[0], fmt, ap);
+    va_end(ap);
     if (!GetEnvironmentVariableA("MMCDA_LOG", buf, 2)) return;
     snprintf(path, sizeof path, "%smmcda.log", g_home);
     if (!(f = fopen(path, "a"))) return;
@@ -1593,58 +1603,7 @@ static void install_fov_hook(void)
     log_msg("fov hook installed");
 }
 
-/* Crash recorder: on a fault (memory access, bad instruction, divide...) write where it
-   happened to crash.txt next to mmcda.ini, before the game dies. Some crashes only happen
-   without a debugger attached and Windows did not report them, so this is the only trace.
-   First-chance: a fault the code handles itself is recorded too (at most 4 per run). */
-static void crash_where(FILE *f, DWORD a)
-{
-    HMODULE m = NULL;
-    char name[MAX_PATH] = "?", *b;
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCSTR)(INT_PTR)a, &m) && m) {
-        GetModuleFileNameA(m, name, sizeof name);
-        b = strrchr(name, '\\');
-        fprintf(f, "%08lX (%s+%lX)", a, b ? b + 1 : name, a - (DWORD)(INT_PTR)m);
-    } else fprintf(f, "%08lX", a);
-}
-static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep)
-{
-    static volatile LONG n;
-    EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    CONTEXT *c = ep->ContextRecord;
-    DWORD code = er->ExceptionCode, *sp;
-    char path[MAX_PATH];
-    FILE *f;
-    SYSTEMTIME t;
-    int i, k;
-    if (code < 0xC0000000u || code == 0xC0000374u || InterlockedIncrement(&n) > 4) return EXCEPTION_CONTINUE_SEARCH;
-    snprintf(path, sizeof path, "%scrash.txt", g_home);
-    if (!(f = fopen(path, "a"))) return EXCEPTION_CONTINUE_SEARCH;
-    GetLocalTime(&t);
-    fprintf(f, "\n%04d-%02d-%02d %02d:%02d:%02d pid %lu thread %lu: exception %08lX at ", t.wYear, t.wMonth, t.wDay,
-            t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId(), GetCurrentThreadId(), code);
-    crash_where(f, (DWORD)(INT_PTR)er->ExceptionAddress);
-    if (code == 0xC0000005u && er->NumberParameters >= 2)
-        fprintf(f, ", %s of %08lX", er->ExceptionInformation[0] == 0 ? "read" : er->ExceptionInformation[0] == 8 ? "execute" : "write",
-                (DWORD)er->ExceptionInformation[1]);
-    fprintf(f, "\n  eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n  stack:",
-            c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
-    sp = (DWORD *)(INT_PTR)c->Esp;
-    for (i = 0, k = 0; i < 256 && k < 16; i++) {      /* return addresses in code modules */
-        DWORD v;
-        HMODULE m;
-        if (IsBadReadPtr(sp + i, 4)) break;
-        v = sp[i];
-        if (v < 0x401000 || !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                                (LPCSTR)(INT_PTR)v, &m)) continue;
-        fprintf(f, "\n    [esp+%03X] ", i * 4); crash_where(f, v); k++;
-    }
-    fprintf(f, "\n");
-    fclose(f);
-    log_msg("crash: exception %08lX recorded in crash.txt", code);
-    return EXCEPTION_CONTINUE_SEARCH;
-}
+#include "crashlog.h"   /* crash.txt, and a report for players */
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r)
 {
@@ -1662,7 +1621,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r)
             if (g_home[n - 1] != '\\') { g_home[n] = '\\'; g_home[n + 1] = 0; }
         } else strcpy(g_home, g_dir);
         testaid_init();
-        AddVectoredExceptionHandler(1, crash_handler);
+        g_start_ms = now_ms_qpc(); g_main_thread = GetCurrentThreadId();
+        crashlog_init();
         install_hooks();
     }
     return TRUE;
