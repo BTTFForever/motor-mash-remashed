@@ -310,12 +310,31 @@ static void six_menu_setup(void)
     }
 }
 
+/* 0x418FF0, the whirlwinds of Atlantis: five numbers a car (angle, height, ...) behind each one's own data, in the
+ * track objects' memory (0x635A80). On three tracks the second whirlwind's data follows right after car 4's, so cars 5
+ * and 6 shared it: car 5 never rose to the height where a whirlwind lets go. They get memory of their own */
+#define WHIRL_INTS (0xA0 + SIX_MAX * 5)      /* the last whirlwind's place, and its cars */
+static int *g_whirl;
+static void six_whirl_setup(BYTE *room)
+{
+    static const DWORD at[7][2] = { { 0x418FC4, 0x635BC0 }, { 0x418FCB, 0x635BC4 }, { 0x418FD2, 0x635BC8 }, { 0x418FD9, 0x635BCC },
+                                    { 0x418FE0, 0x635BD0 }, { 0x419163, 0x635BC4 }, { 0x4191F6, 0x635BC0 } };
+    int i;
+    for (i = 0; i < 7; i++) if (*(DWORD *)at[i][0] != at[i][1]) { log_msg("six: whirlwinds not patched"); return; }
+    if (room + WHIRL_INTS * 4 > g_rpool + sizeof g_rpool) { log_msg("six: no room for the whirlwinds"); return; }
+    g_whirl = (int *)room;
+    for (i = 0; i < 7; i++) *(DWORD *)at[i][0] = (DWORD)room + (at[i][1] - 0x635BC0);
+}
+
 /* ---- race init 0x420700 ---- */
 static PFN_VOID0 g_raceinit_orig;
 static int g_six_init;            /* in the race init */
 static void __cdecl raceinit_hook(void)
 {
     int i, t;
+    /* the game clears the lap clocks with one block clear of 0x634D00-0x634D8C; they live elsewhere now */
+    for (i = 0; i < SIX_MAX; i++) RT_I(RT_LAPMIN, i) = RT_I(RT_LAPSEC, i) = RT_I(RT_LAPHUN, i) = 0;
+    if (g_whirl) memset(g_whirl, 0, WHIRL_INTS * 4);
     if (g_six_active) {
         memset(SIX_CAR(4), 0, 2 * 0x460);
         memset(g_rnew[RT_HUD] + 4 * 0x30, 0, 8 * 0x30);
@@ -570,6 +589,15 @@ static void __cdecl pausesnd_hook(void)
     if (g_six_active) for (i = 4; i < SIX_MAX; i++) { RT_I(RT_SNDREQ, i) = 0; RT_I(RT_SNDPLAY, i) = 0; }
 }
 
+/* 0x41C590: gives each car its skid sample (0x507778, four of them; the crash sounds follow, and cars 5
+   and 6 got those: their skids then set the volume of a crash being heard) */
+static void __cdecl skidsnd_hook(void)
+{
+    int i, n = G_I32(0x00634C00);
+    for (i = 0; i < n && i < SIX_MAX; i++)
+        ((volatile int *)0x00637E60)[i] = ((int (__cdecl *)(int, int, int, int))0x004130D0)(i, ((volatile int *)0x00507778)[i & 3], 0x396, 0);
+}
+
 /* ---- 0x4017E0 sound load: it overwrites sample-table entry i with car i's character for
  * each car, which made cars share engine buffers; sndfix.h puts the identity back. */
 typedef int (__cdecl *PFN_INT1)(int);
@@ -636,6 +664,7 @@ static void install_sixcars(void)
         *(DWORD *)g_rsite[s].at = (DWORD)g_rnew[i] + (g_rsite[s].old - g_rtab[i].base);
         if (g_rsite[s].old == 0x634EF4 || g_rsite[s].old == 0x634EEC) *(DWORD *)g_rsite[s].at += 4 * 0x28;   /* ends of the loops over all bullets */
     }
+    six_whirl_setup(p);
     if (*(BYTE *)0x42082C == 0xB9 && *(DWORD *)0x42082D == 0x50) *(DWORD *)0x42082D = 0x78;                  /* race start: clear all twelve */
     six_menu_setup();
     VirtualProtect((BYTE *)0x401000, 0x3B200, old, &old);
@@ -706,6 +735,10 @@ static void install_sixcars(void)
             static const BYTE ps[12] = { 0x33, 0xC0, 0xC7, 0x05, 0xF4, 0x0D, 0x63, 0x00, 0x01, 0x00, 0x00, 0x00 };
             if (!six_wrap(0x421D70, ps, 12, pausesnd_hook, (void **)&g_pausesnd_orig))
                 log_msg("six: pause sound reset hook not installed");
+        }
+        {   /* mov eax,[0x634c00]; push esi */
+            static const BYTE sk[6] = { 0xA1, 0x00, 0x4C, 0x63, 0x00, 0x56 };
+            if (!patch_jmp((BYTE *)0x41C590, sk, 6, skidsnd_hook)) log_msg("six: skid sounds not patched");
         }
         ok += patch_jmp((BYTE *)0x41E660, rk, 6, rank_hook);
         ok += patch_jmp((BYTE *)0x422FF0, co, 5, collide_hook);

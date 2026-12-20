@@ -411,6 +411,13 @@ Found by comparing the patched game's functions with their unpatched meaning, on
   the clearing at the race start are patched in `sixcars.h`.
 - **Trails of cars 5 and 6**: last skid mark, boost smoke and flame picture (which ran into the pause menu's line) have room too.
 - **Driving lines** (0x421000): the lines of cars 5 and 6 were planned again whenever car 4 came back on the track, not only at the start.
+- **Lap clock** (four cars too): the game clears its lap times in one block at the race start, but those tables had been moved, so the
+  second race of a session began with the last race's lap time. `raceinit_hook` clears them.
+- **Whirlwinds of Atlantis** (0x418FF0, five numbers a car): on tracks 1, 2 and 8 of that world the second whirlwind's data begins where
+  car 5's would be. Car 5 was held two or three times as long and then blown up instead of being put down. They have memory of their own.
+- **Skid samples** of cars 5 and 6 (0x41C590) were two crash sounds.
+- In the original game skids are never heard: a skid sample lasts under a second, starts silent at the start line and is over
+  long before a car skids.
 - These change races, so the version must differ from 1.4.1 for online play.
 
 ## Unknowns / not yet verified
