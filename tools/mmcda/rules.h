@@ -160,6 +160,15 @@ static void install_divisions(void)
         patch_jmp((BYTE *)0x0040B3C0, e, sizeof e, divisions_hook);
 }
 
+/* After a time trial (0x40C650) the old record's time and picture stood beside the name of who holds the lap record */
+static PFN_RESULTS g_clockpage_orig;
+static void __cdecl clockpage_hook(void)
+{
+    if (G_I32(0x005050D8) == 0)
+        memcpy((void *)0x00505061, (BYTE *)0x00463A30 + (G_I32(0x00634C44) * 4 + G_I32(0x0043F3A8)) * 13 + 1, 9);
+    g_clockpage_orig();
+}
+
 static void install_playoff(void)
 {
     static const BYTE look[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 }, page[5] = { 0xA1, 0xD8, 0x50, 0x50, 0x00 };
@@ -170,6 +179,8 @@ static void install_playoff(void)
     g_po_finish = *(const volatile int **)0x0040BF56;          /* as the game reads them now: sixcars.h moves one */
     g_po_in = *(const volatile int **)0x0040BF60;
     if (!(g_results_orig = (PFN_RESULTS)make_trampoline(page, 5, (BYTE *)0x0040BF25))) return;
+    if (memcmp((void *)0x0040C650, page, 5) == 0 && (g_clockpage_orig = (PFN_RESULTS)make_trampoline(page, 5, (BYTE *)0x0040C655)) != NULL)
+        patch_jmp((BYTE *)0x0040C650, page, 5, clockpage_hook);
     patch_jmp((BYTE *)0x0040BC00, look, 6, playoff_hook);
     patch_jmp((BYTE *)0x0040BF20, page, 5, results_hook);
     /* cars first .. first + n - 1 of the order, not first .. n - 1 */

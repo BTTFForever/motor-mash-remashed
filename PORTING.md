@@ -428,6 +428,7 @@ Mistakes of the original game, all in `rules.h`, for both renderers. Test: `pyth
 - **Three divisions** (0x40B3C0): moving characters between divisions mixed up car and character numbers, so most seasons
   after the first few had wrong lists: the same rival twice, or the player's own character replaced. `divisions_repair` puts the lists right
   after each season, also those of an older saved game.
+- **After a time trial** (0x40C650) the old record now has the name of its own holder, not that of the lap record.
 
 ## Unknowns / not yet verified
 - 2026-11-21: the game is **playable on Win11**, including races, with fixes 1–3 above (user-confirmed).
