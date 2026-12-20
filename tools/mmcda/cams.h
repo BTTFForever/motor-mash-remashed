@@ -112,7 +112,8 @@ static float clear_ground(float x, float y, float z, float tx, float tz)
 
 static void cam_look(void *cam, void *scene, float x, float y, float z, float tx, float ty, float tz)
 {
-    float dx = tx - x, dy = ty - y, dz = tz - z;
+    float dx = tx - x, dy = ty - y, dz = tz - z, l = (float)sqrt(dx * dx + dz * dz);
+    if (l > 1e-3f) { g_snd_fwd[0] = dx / l; g_snd_fwd[1] = dz / l; }      /* sound.h: left / right */
     g_fr_setposition(cam, (int)(INT_PTR)scene, x - ORIGIN_X, y, z - ORIGIN_Z);
     g_fr_setorientation(cam, scene, dx, dy, dz, 0, 1, 0);
 }
@@ -171,6 +172,7 @@ static int views_pose(void *cam, void *scene, float *front, float *back, float *
         g_cv.px += (cx - g_cv.px) * k; g_cv.pz += (cz - g_cv.pz) * k;
         g_fr_setposition(cam, (int)(INT_PTR)scene, g_cv.px - ORIGIN_X, cy + g_cv.topdown_h, g_cv.pz - ORIGIN_Z);
         g_fr_setorientation(cam, scene, 0, -1, 0, 0, 0, 1);
+        g_snd_fwd[0] = 0; g_snd_fwd[1] = 1;
         *front = 4.0f; *back = g_cv.topdown_h + 1500.0f;
         g_fog_topdown = g_cv.topdown_h;
         return 1;
@@ -214,6 +216,7 @@ static void views_sky(void)
     static DWORD saved;
     void *scene = *(void **)0x0054AF08;
     int want = g_view != 0 && g_race_active && scene;
+    if (!want) { g_snd_fwd[0] = 0; g_snd_fwd[1] = 1; }                    /* sound.h: the original view looks north */
     if (g_view != 3 || !g_race_active) g_fog_topdown = 0;     /* views_pose sets it for top-down */
     if (sky_scene && (sky_scene != scene || !g_race_active)) { sky_scene = NULL; g_clear_rgb = 0; }   /* race over / new race */
     if (want && !sky_scene) {

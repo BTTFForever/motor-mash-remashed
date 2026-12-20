@@ -81,7 +81,10 @@ static BYTE *rumble_player_car(void)
 /* returns the channel handle: callers keep it for looping sounds (0x4221a0) */
 static unsigned __cdecl carsnd_hook(int ch, unsigned sample, int p3, unsigned vol, BYTE *car)
 {
-    unsigned r = g_carsnd_orig(ch, sample, p3, vol, car);
+    unsigned r;
+    if (snd_on() && car) snd_from_car(car);          /* sound.h: this car's own voice, where it is */
+    r = g_carsnd_orig(ch, sample, p3, vol, car);
+    snd_from_none();
     if (g_pad.active >= 0 && g_race_active && car) {
         BYTE *me = rumble_player_car();
         const struct rumfx *fx = NULL;
@@ -301,7 +304,18 @@ static unsigned __cdecl play_hook(int ch, unsigned sample, int freq, int vol)
             else if (sample == *(volatile unsigned *)0x005076E8) pad_rumble(0.25f, 0.25f, 60);
         }
     }
-    return g_play_orig(ch, sample, freq, vol);
+    {
+        /* the race tick starts engines straight from here, the channel being the car (0x4221a0,
+           0x41c590; its other direct plays, the start lights, use channel 4 and do not loop) */
+        DWORD ra = (DWORD)_ReturnAddress();
+        unsigned r;
+        int tick = (ra >= 0x004221A0 && ra < 0x00423000) || (ra >= 0x0041C590 && ra < 0x0041C5D0);
+        int mine = snd_on() && tick && ch >= 0 && ch < CAR_COUNT && sample < 256 && ((volatile int *)0x00548E90)[sample];
+        if (mine) snd_from_car(CAR_REC(ch));
+        r = g_play_orig(ch, sample, freq, vol);
+        if (mine) snd_from_none();
+        return r;
+    }
 }
 
 /* 0x413110: the same as 0x4130d0 but the sample loops. The menu carousels (0x411b30) play

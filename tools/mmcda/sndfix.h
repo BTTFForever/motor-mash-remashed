@@ -16,6 +16,9 @@
  *    fought over its volume, and when one car's loop ended it stopped the buffer under
  *    the other. Now the car nearest the camera sets a shared buffer each tick, and a
  *    stop from the race tick is skipped while another car still plays that loop.
+ *
+ * With sound.h's mixer every car has its own voice instead: updates go to that car's voice,
+ * and a stop ends only the voices whose car (or object) no longer asks for the loop.
  */
 static BYTE *snd_tab(int rt, DWORD orig) { return g_rnew[rt] ? g_rnew[rt] : (BYTE *)orig; }
 
@@ -30,8 +33,37 @@ static int snd_from_tick(void *ret) { return (DWORD)ret >= 0x004221A0 && (DWORD)
 
 typedef void (__cdecl *PFN_SNDSTOP)(int);
 static PFN_SNDSTOP g_sndstop_orig;
+static int snd_car_wants(int j, int handle)      /* car j still plays this loop */
+{
+    static const int bits[4] = { 1, 2, 4, 8 };
+    static const int rts[4] = { RT_SND_1A40, RT_SND_25D0, RT_SND_0E00, RT_SND_19E0 };
+    static const DWORD origs[4] = { 0x631A40, 0x6325D0, 0x630E00, 0x6319E0 };
+    int *req = (int *)snd_tab(RT_SNDREQ, 0x630A60), *play = (int *)snd_tab(RT_SNDPLAY, 0x637E40), b;
+    for (b = 0; b < 4; b++)
+        if ((req[j] & bits[b]) && (play[j] & bits[b]) && ((int *)snd_tab(rts[b], origs[b]))[j] == handle) return 1;
+    return 0;
+}
+static void snd_stop_tick(int handle)
+{
+    sndbuf *b = handle > 0 && handle <= 78 ? ((sndbuf **)0x00616FB8)[handle - 1] : NULL;
+    int i;
+    EnterCriticalSection(&g_snd.cs);
+    for (i = 0; b && i < SND_VOICES; i++) {
+        sndvoice *v = &g_snd.v[i];
+        if (!v->d || v->b != b || v->dying) continue;
+        if (v->owner >= 1 && v->owner <= CAR_COUNT) { if (snd_car_wants(v->owner - 1, handle)) continue; }
+        else if (v->owner >= 0x100 && v->owner < 0x200) {
+            int j = v->owner - 0x100;
+            if (j != g_snd_objstop && (*(volatile DWORD *)0x00630A70 >> j & 1)) continue;
+        }
+        snd_kill(v);
+    }
+    LeaveCriticalSection(&g_snd.cs);
+    g_snd_objstop = -1;
+}
 static void __cdecl sndstop_hook(int handle)
 {
+    if (snd_on() && snd_from_tick(_ReturnAddress())) { snd_stop_tick(handle); return; }
     if (snd_from_tick(_ReturnAddress())) {
         static const int bits[4] = { 1, 2, 4, 8 };
         static const int rts[4] = { RT_SND_1A40, RT_SND_25D0, RT_SND_0E00, RT_SND_19E0 };
@@ -50,6 +82,12 @@ typedef void (__cdecl *PFN_SNDUPD)(int, int, unsigned, BYTE *);
 static PFN_SNDUPD g_sndupd_orig;
 static void __cdecl sndupd_hook(int handle, int freq, unsigned vol, BYTE *car)
 {
+    if (snd_on() && car) {
+        snd_from_car(car);
+        g_sndupd_orig(handle, freq, vol, car);
+        snd_from_none();
+        return;
+    }
     if (handle > 0 && handle < 256 && car && snd_from_tick(_ReturnAddress())) {
         static struct { DWORD t; float d; BYTE *car; } last[256];
         float dx = (float)(CAR_I(car, 900) - *(volatile int *)0x00630B00);

@@ -338,6 +338,32 @@ static PFN_VOIDINT g_kbpoll_orig;
 static int vr_inject_input(void);   /* vrexport.h: Quest controllers -> keys */
 static int pad_inject(void);        /* pad.h */
 static void wm_filter_keys(BYTE *k);   /* winmode.h */
+
+/* Testing without the desktop's keyboard (MMCDA_TESTKEYS=<file>): tools/gametest.py runs the game on
+   a desktop of its own and writes DirectInput scan codes ("1C 50 1C") into the file; each is held
+   for one poll here, with three between, and the file is removed. */
+static int testkeys_inject(BYTE *k)
+{
+    static char file[MAX_PATH]; static int on = -1, n, at, step; static unsigned codes[64]; static DWORD last;
+    if (on < 0) on = GetEnvironmentVariableA("MMCDA_TESTKEYS", file, sizeof file) != 0;
+    if (!on) return 0;
+    /* DirectInput can't read the keyboard on that desktop and leaves the buffer as it was, so a key
+       set here would stay down for good */
+    memset(k, 0, 256);
+    if (at >= n && GetTickCount() - last > 50) {
+        FILE *f = fopen(file, "r");
+        last = GetTickCount(); n = at = step = 0;
+        if (f) {
+            while (n < 64 && fscanf(f, "%x", &codes[n]) == 1) n++;
+            fclose(f);
+            if (n) DeleteFileA(file);
+        }
+    }
+    if (at >= n) return 0;
+    if (step < 1) k[codes[at] & 0xFF] = 0x80;
+    if (++step >= 4) { step = 0; at++; }
+    return 1;
+}
 static int __cdecl kbpoll_hook(void)
 {
     int r = g_kbpoll_orig();
@@ -346,6 +372,7 @@ static int __cdecl kbpoll_hook(void)
     else {
         if (vr_inject_input()) r = 1;
         if (pad_inject()) r = 1;           /* pad.h: SDL3 gamepad -> keys */
+        if (testkeys_inject((BYTE *)0x0054A0C0)) r = 1;
     }
     return r;
 }

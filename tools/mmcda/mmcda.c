@@ -94,9 +94,12 @@ static void log_msg(const char *fmt, ...)
     fputc('\n', f); fclose(f);
 }
 
+static int snd_on(void);
+static void snd_music_stop(void);
 static void stop_playback(void)
 {
     InterlockedIncrement(&g_generation);
+    if (snd_on()) { snd_music_stop(); return; }
     EnterCriticalSection(&g_lock);
     if (g_wo) {
         waveOutReset(g_wo);
@@ -110,6 +113,12 @@ static void stop_playback(void)
 
 struct play_args { int track; HWND notify; LONG gen; };
 
+/* sound.h: effects and music through SDL3; the waveOut code here is the fallback */
+static CRITICAL_SECTION g_sdl_cs;         /* pad.h's thread and the sound both start SDL */
+static int snd_start(void), snd_on(void), snd_music_playing(void);
+static void snd_music_stop(void);
+static int snd_music_play(BYTE *mem, int bytes, const WAVEFORMATEX *wav, BYTE *data, DWORD datalen, int track, HWND notify, LONG gen);
+
 static DWORD WINAPI play_thread(LPVOID p)
 {
     struct play_args a = *(struct play_args *)p;
@@ -122,6 +131,15 @@ static DWORD WINAPI play_thread(LPVOID p)
 
     /* Music\TrackNN.ogg (decoded fully to 16-bit PCM), else Music\TrackNN.wav */
     snprintf(path, sizeof path, "%sMusic\\Track%02d.ogg", g_dir, a.track);
+    if (snd_on() && (f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) {
+        size = GetFileSize(f, NULL);              /* decoded as it plays */
+        file = (BYTE *)malloc(size + 1);
+        got = 0;
+        if (file) ReadFile(f, file, size, &got, NULL);
+        CloseHandle(f);
+        if (file && snd_music_play(file, got, NULL, NULL, 0, a.track, a.notify, a.gen)) log_msg("playing track %d", a.track);
+        return 0;
+    }
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
         int ch = 0, rate = 0;
         short *pcm = NULL;
@@ -153,6 +171,10 @@ static DWORD WINAPI play_thread(LPVOID p)
             off += 8 + len + (len & 1);
         }
         if (!data || wf.wFormatTag != WAVE_FORMAT_PCM) { free(file); log_msg("bad wav %s", path); return 0; }
+        if (snd_on() && wf.wBitsPerSample == 16 && wf.nChannels) {
+            if (snd_music_play(file, got, &wf, data, datalen, a.track, a.notify, a.gen)) log_msg("playing track %d", a.track);
+            return 0;
+        }
     }
 
     EnterCriticalSection(&g_lock);
@@ -205,6 +227,7 @@ MCIERROR WINAPI mmcda_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR flags,
         MCI_PLAY_PARMS *pp = (MCI_PLAY_PARMS *)param;
         struct play_args *a;
         int track = (flags & MCI_FROM) && pp ? (int)MCI_TMSF_TRACK(pp->dwFrom) : 2;
+        snd_start();
         stop_playback();
         a = (struct play_args *)malloc(sizeof *a);
         a->track = track;
@@ -227,7 +250,7 @@ MCIERROR WINAPI mmcda_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR flags,
             switch (sp->dwItem) {
             case MCI_STATUS_NUMBER_OF_TRACKS: sp->dwReturn = 14; break;
             case MCI_STATUS_MEDIA_PRESENT: case MCI_STATUS_READY: sp->dwReturn = TRUE; break;
-            case MCI_STATUS_MODE: sp->dwReturn = g_wo ? MCI_MODE_PLAY : MCI_MODE_STOP; break;
+            case MCI_STATUS_MODE: sp->dwReturn = g_wo || (snd_on() && snd_music_playing()) ? MCI_MODE_PLAY : MCI_MODE_STOP; break;
             default: sp->dwReturn = 0;
             }
         }
@@ -1474,6 +1497,7 @@ static void pacediag(double t_in, double t_out)
 #include "sixcars.h"
 #include "tracks.h"
 #include "car.h"
+#include "sound.h"
 #include "rumble.h"
 #include "sndfix.h"
 #include "intro.h"
@@ -1543,6 +1567,7 @@ static void install_hooks(void)
     MAYBE("vrexport", install_vrexport());
     MAYBE("pad", install_pad());
     MAYBE("car", install_car());
+    MAYBE("sound", install_sound());
     MAYBE("rumble", install_rumble());
     MAYBE("sndfix", install_sndfix());
     MAYBE("intro", install_intro());
@@ -1625,6 +1650,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r)
         char *slash;
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_lock);
+        InitializeCriticalSection(&g_sdl_cs);
         g_done = CreateEventA(NULL, FALSE, FALSE, NULL);
         GetModuleFileNameA(NULL, g_dir, MAX_PATH);
         if ((slash = strrchr(g_dir, '\\'))) slash[1] = 0;

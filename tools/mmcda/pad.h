@@ -265,7 +265,10 @@ static DWORD WINAPI pad_thread(LPVOID p)
     sdl.SetHint("SDL_JOYSTICK_WGI", "1");
     sdl.SetHint("SDL_JOYSTICK_RAWINPUT", "0");      /* these two would otherwise claim the pad first */
     sdl.SetHint("SDL_XINPUT_ENABLED", "0");
-    if (!sdl.Init(SDL_INIT_GAMEPAD)) { log_msg("pad: SDL_Init failed: %s", sdl.GetError()); return 0; }
+    EnterCriticalSection(&g_sdl_cs);                  /* sound.h starts SDL's audio from the game's thread */
+    i = sdl.Init(SDL_INIT_GAMEPAD);
+    LeaveCriticalSection(&g_sdl_cs);
+    if (!i) { log_msg("pad: SDL_Init failed: %s", sdl.GetError()); return 0; }
     log_msg("pad: SDL3 ready");
     for (;;) {
         DWORD now = GetTickCount();
