@@ -306,6 +306,7 @@ static HRESULT WINAPI h_vp_render(void *vp, void *scene)
     } else {   /* blend for when this frame will be on screen: the next vsync */
         double now = now_ms(), shown = g_last_present_ms + g_present_dt;
         while (shown < now) shown += g_present_dt;
+        if (g_pic_sync == SYNC_OFF && g_render_vulkan) shown = now;   /* on screen at once */
         if (shown - now > g_present_dt * 1.5) shown = now;
         alpha = (float)((shown - g_tick_start) / TICK_MS);
     }
@@ -367,6 +368,41 @@ static int render_extra_frame(void)
     return ok;
 }
 
+/* V-Sync "Variable": a G-Sync / FreeSync screen shows a frame when it is ready, so frames can be spaced evenly
+   over the tick instead of on the screen's own beat. How many per tick: as many as fit a little below the
+   screen's highest rate. 0: not wanted, or the tick already is a whole number of refreshes (then the locked
+   path below is just as even). */
+static int vrr_frames(void)
+{
+    static double hz; static DWORD checked; static int logged = -1;
+    double dt, n_lock;
+    int n;
+    if (g_pic_sync != SYNC_VRR || !g_render_vulkan || g_speed > 1.0 || g_xr.wanted) { logged = -1; return 0; }
+    if (!hz || GetTickCount() - checked > 2000) {
+        MONITORINFOEXA mi; DEVMODEA dm;
+        memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+        checked = GetTickCount(); hz = 60;
+        if (GetMonitorInfoA(MonitorFromWindow(g_vk.wnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi) &&
+            EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = dm.dmDisplayFrequency;
+    }
+    dt = 1000.0 / hz;
+    n_lock = floor(TICK_MS / dt + 0.5);
+    n = (int)(TICK_MS / (dt * 1.03));
+    if (n < 2 || (n_lock <= 12 && fabs(n_lock * dt - TICK_MS) < 0.7)) n = 0;
+    if (n != logged) {
+        logged = n;
+        if (n) log_msg("variable refresh: %d even frames per tick, %.1f fps on a %.0f Hz screen", n, n * 1000.0 / TICK_MS, hz);
+        else log_msg("variable refresh: not needed at %.0f Hz", hz);
+    }
+    return n;
+}
+
+static void wait_until(double t)      /* to a fraction of a millisecond */
+{
+    while (t - now_ms() > 2.0) Sleep(1);
+    while (now_ms() < t) Sleep(0);
+}
+
 /* 0x406b70: the 33 ms frame limiter. Fill the wait with interpolated frames. */
 static PFN_VOIDINT g_limiter_orig;
 static void rules_tick(void);   /* rules.h */
@@ -391,7 +427,7 @@ static int __cdecl limiter_hook(void)
     if (!g_race_active) { g_race_frames = 0; g_lock_n = 0; }
 
     /* after ~1 s of racing, decide whether the refresh rate can be locked to the tick */
-    if (g_race_active && g_race_frames > 120 && g_lock_n == 0 && g_race_frames < 1000000) {
+    if (g_race_active && g_race_frames > 120 && g_lock_n == 0 && g_race_frames < 1000000 && g_pic_sync != SYNC_OFF) {
         double dt = g_present_dt;
         int n = (int)(TICK_MS / dt + 0.5);
         /* Hard: the tick must match n vsyncs (0.7 ms). Easy / Medium: they are already a
@@ -408,6 +444,36 @@ static int __cdecl limiter_hook(void)
         }
     }
 
+    {   /* the V-Sync option changed: measure the screen again */
+        static int was;
+        if (was != g_pic_sync) { was = g_pic_sync; g_lock_n = 0; g_race_frames = 0; }
+    }
+    {
+        int n = g_race_active && !g_transition ? vrr_frames() : 0;
+        if (n) {
+            int i, ok = 1;
+            if (now_ms() - g_tick_start > TICK_MS * 3) g_tick_start = now_ms();
+            for (i = 1; i < n && ok; i++) {
+                wait_until(g_tick_start + i * TICK_MS / n);
+                g_alpha_fixed = (float)i / (float)n;
+                ok = render_extra_frame();
+            }
+            wait_until(g_tick_start + TICK_MS);
+            g_tick_start += TICK_MS;
+            g_alpha_fixed = 1.0f;
+            {
+                int held = 0;
+                while (net_hold()) { held = 1; if (!render_extra_frame()) Sleep(1); }
+                if (held) g_tick_start = now_ms();
+            }
+            g_alpha_fixed = 0.0f;                /* the tick's own frame */
+            g_lock_n = 0;
+            g_tick++;
+            g_ndirty = 0;
+            G_I32(0x00504FC4) = (int)(timeGetTime() - 0x21);
+            return g_limiter_orig();
+        }
+    }
     if (g_lock_n >= 2 && g_race_active && !g_transition) {
         int i, ok = 1;
         double t0 = now_ms();

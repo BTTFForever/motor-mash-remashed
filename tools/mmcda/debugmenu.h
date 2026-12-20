@@ -32,7 +32,13 @@ static const int k_draw_dist[] = { -1, 2, 4, 8, 16, 0 };
 #define N_DRAW_DIST 6
 
 /* ---- items ---------------------------------------------------------------------------- */
-enum { IT_TRACK, IT_CAMERA, IT_ZOOM, IT_HUD, IT_LAYOUT, IT_DIST, IT_SMOOTH, IT_FILTER, IT_FOG, IT_BACKFACE, IT_SAVE, IT_COUNT };
+enum { IT_TRACK, IT_CAMERA, IT_ZOOM, IT_HUD, IT_LAYOUT, IT_DIST, IT_SMOOTH, IT_PICTURE, IT_BACKFACE, IT_SAVE,
+       IT_AA, IT_FAR, IT_FILTER, IT_HUDPIX, IT_SYNC, IT_FOG, IT_BACK };
+static const BYTE k_page_main[] = { IT_TRACK, IT_CAMERA, IT_ZOOM, IT_HUD, IT_LAYOUT, IT_DIST, IT_SMOOTH, IT_PICTURE, IT_BACKFACE, IT_SAVE };
+static const BYTE k_page_pic[] = { IT_AA, IT_FAR, IT_FILTER, IT_HUDPIX, IT_SYNC, IT_FOG, IT_SAVE, IT_BACK };
+static volatile int g_dbg_pic;                          /* the Picture page */
+#define DBG_ROWS ((int)(g_dbg_pic ? sizeof k_page_pic : sizeof k_page_main))
+#define DBG_ITEM(i) (g_dbg_pic ? k_page_pic[i] : k_page_main[i])
 
 static void track_name(int idx, char *out, size_t n)
 {
@@ -57,6 +63,16 @@ static void item_text(int it, char *out, size_t n)
         else snprintf(out, n, "Draw dist   %d tiles", g_tiles_radius);
         break;
     case IT_SMOOTH: snprintf(out, n, "Smooth      %s", g_interp_on ? "On" : "Off"); break;
+    case IT_PICTURE: snprintf(out, n, "Picture     ..."); break;
+    case IT_BACK:   snprintf(out, n, "Back"); break;
+    case IT_AA:
+        if (!g_render_vulkan) snprintf(out, n, "Anti-alias  Vulkan only");
+        else if (g_pic_aa > 1) snprintf(out, n, "Anti-alias  %dx", min(g_pic_aa, g_vk.max_samples));
+        else snprintf(out, n, "Anti-alias  Off");
+        break;
+    case IT_FAR:    snprintf(out, n, "Far ground  %s", !g_render_vulkan ? "Vulkan only" : g_pic_far ? "Clean" : "Original"); break;
+    case IT_HUDPIX: snprintf(out, n, "HUD pixels  %s", !g_render_vulkan ? "Vulkan only" : g_pic_hud ? "Even" : "Original"); break;
+    case IT_SYNC:   snprintf(out, n, "V-Sync      %s", !g_render_vulkan ? "Vulkan only" : g_pic_sync == SYNC_OFF ? "Off" : g_pic_sync == SYNC_VRR ? "Variable" : "On"); break;
     case IT_FILTER: snprintf(out, n, "Textures    %s", g_vr_filter ? "Smooth" : "Sharp"); break;
     case IT_FOG:    snprintf(out, n, "Fog         %s", g_fog_on ? "On" : "Off"); break;
     case IT_BACKFACE: snprintf(out, n, "Back faces  %s", g_vr_backfaces ? "Shown" : "Hidden"); break;
@@ -94,6 +110,16 @@ static void item_change(int it, int dir)
         g_tiles_wc = g_tiles_wr = 0x7fffffff;      /* force a visibility refresh */
         break;
     case IT_SMOOTH: g_interp_on = !g_interp_on; break;
+    case IT_PICTURE: g_dbg_pic = 1; g_dbg_sel = 0; break;
+    case IT_BACK: g_dbg_pic = 0; g_dbg_sel = 7; break;       /* on Picture */
+    case IT_AA:
+        if (!g_render_vulkan) break;
+        i = min(g_pic_aa, g_vk.max_samples);
+        g_pic_aa = dir > 0 ? (i * 2 > g_vk.max_samples ? 1 : i * 2) : (i > 1 ? i / 2 : g_vk.max_samples);
+        break;
+    case IT_FAR: g_pic_far = !g_pic_far; break;
+    case IT_HUDPIX: g_pic_hud = !g_pic_hud; break;
+    case IT_SYNC: g_pic_sync = (g_pic_sync + 3 + dir) % 3; break;
     case IT_FILTER: g_vr_filter = !g_vr_filter; break;
     case IT_FOG: g_fog_on = !g_fog_on; break;
     case IT_BACKFACE: g_vr_backfaces = !g_vr_backfaces; log_msg("debug menu: back faces %s", g_vr_backfaces ? "shown" : "hidden"); break;
@@ -101,25 +127,29 @@ static void item_change(int it, int dir)
     }
 }
 
+static void debugmenu_key(int vk)
+{
+    if (vk == VK_F10) { g_dbg_open = !g_dbg_open; log_msg("debug menu %s", g_dbg_open ? "open" : "closed"); return; }
+    if (!g_dbg_open) return;
+    if (vk == VK_ESCAPE && g_dbg_pic) item_change(IT_BACK, 1);
+    else if (vk == VK_ESCAPE) g_dbg_open = 0;
+    else if (vk == VK_UP) g_dbg_sel = (g_dbg_sel + DBG_ROWS - 1) % DBG_ROWS;
+    else if (vk == VK_DOWN) g_dbg_sel = (g_dbg_sel + 1) % DBG_ROWS;
+    else if (vk == VK_LEFT) item_change(DBG_ITEM(g_dbg_sel), -1);
+    else if (vk == VK_RIGHT || vk == VK_RETURN) item_change(DBG_ITEM(g_dbg_sel), +1);
+}
+
 /* polled from the key thread while the game window has focus */
 static void debugmenu_poll(void)
 {
     static int prev[256];
     static const int keys[] = { VK_F10, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE };
-    int k, i;
+    int i;
     for (i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++) {
         int vk = keys[i], down = (GetAsyncKeyState(vk) & 0x8000) != 0, pressed = down && !prev[vk];
         prev[vk] = down;
-        if (!pressed) continue;
-        if (vk == VK_F10) { g_dbg_open = !g_dbg_open; log_msg("debug menu %s", g_dbg_open ? "open" : "closed"); continue; }
-        if (!g_dbg_open) continue;
-        if (vk == VK_ESCAPE) g_dbg_open = 0;
-        else if (vk == VK_UP) g_dbg_sel = (g_dbg_sel + IT_COUNT - 1) % IT_COUNT;
-        else if (vk == VK_DOWN) g_dbg_sel = (g_dbg_sel + 1) % IT_COUNT;
-        else if (vk == VK_LEFT) item_change(g_dbg_sel, -1);
-        else if (vk == VK_RIGHT || vk == VK_RETURN) item_change(g_dbg_sel, +1);
+        if (pressed) debugmenu_key(vk);
     }
-    (void)k;
 }
 
 /* ---- text output -------------------------------------------------------------------- */
@@ -164,9 +194,9 @@ static void debugmenu_draw(void (*text)(int, int, const char *))
 {
     char line[64], *val;
     int i, y = 24;
-    text(MENU_X, y, "DEBUG"); text(MENU_VALUE, y, "F10 close"); y += 16;
-    for (i = 0; i < IT_COUNT; i++, y += 13) {
-        item_text(i, line, sizeof line);
+    text(MENU_X, y, g_dbg_pic ? "PICTURE" : "DEBUG"); text(MENU_VALUE, y, "F10 close"); y += 16;
+    for (i = 0; i < DBG_ROWS; i++, y += 13) {
+        item_text(DBG_ITEM(i), line, sizeof line);
         val = strstr(line, "  ");                 /* "Label     Value" -> two columns */
         if (val) { *val = 0; val += 2; while (*val == ' ') val++; }
         text(MENU_X, y, i == g_dbg_sel ? ">" : " ");
@@ -244,7 +274,8 @@ static void darken(struct lockinfo *lk, int x0, int y0, int x1, int y1)
     int x, y;
     for (y = max(0, y0); y < min(lk->h, y1); y++)
         for (x = max(0, x0); x < min(lk->w, x1); x++) {
-            if (lk->bpp == 16) { WORD *p = (WORD *)(lk->bits + y * lk->pitch + x * 2); *p = (WORD)((*p >> 2) & 0x39E7); }
+            if (lk->bpp == 16) { WORD *p = (WORD *)(lk->bits + y * lk->pitch + x * 2); *p = (WORD)((*p >> 2) & 0x39E7);
+                if (g_render_vulkan && !*p && ((x / 2 + y / 2) & 1)) *p = 0x0841; }   /* 0 is see-through there: a mesh of dark dots */
             else if (lk->bpp == 32) { DWORD *p = (DWORD *)(lk->bits + y * lk->pitch + x * 4); *p = (*p >> 2) & 0x3F3F3F; }
         }
 }
@@ -292,7 +323,7 @@ static void debugmenu_overlay(void *backbuf)
     lk.h = *(int *)(desc + 0x08); lk.w = *(int *)(desc + 0x0C); lk.bpp = *(int *)(desc + 0x54);
     g_txt_scale = max(1, lk.h / 240);
     g_txt_lock = &lk;
-    darken(&lk, 10 * g_txt_scale, 20 * g_txt_scale, MENU_RIGHT * g_txt_scale, (40 + 13 * IT_COUNT + 22) * g_txt_scale);
+    darken(&lk, 10 * g_txt_scale, 20 * g_txt_scale, MENU_RIGHT * g_txt_scale, (40 + 13 * DBG_ROWS + 22) * g_txt_scale);
     debugmenu_draw(buf_text);
     ((HRESULT (WINAPI *)(void *, void *))vt[32])(backbuf, NULL);
 }
@@ -371,6 +402,14 @@ static int __cdecl kbpoll_hook(void)
 {
     int r = g_kbpoll_orig();
     wm_filter_keys((BYTE *)0x0054A0C0);   /* Alt+Enter / F11 are the window's */
+    {   /* tests: the menu's keys come from the file too */
+        static const BYTE scan[7][2] = { { 0x44, VK_F10 }, { 0xC8, VK_UP }, { 0xD0, VK_DOWN }, { 0xCB, VK_LEFT }, { 0xCD, VK_RIGHT }, { 0x1C, VK_RETURN }, { 0x01, VK_ESCAPE } };
+        static BYTE unused[256];
+        int i;
+        if (g_dbg_open) testkeys_inject(unused);
+        if (g_testkeys_on) for (i = 0; i < 7; i++) if (g_testkeys[scan[i][0]] && (g_dbg_open || i == 0)) debugmenu_key(scan[i][1]);
+        if (g_dbg_open) memset(g_testkeys, 0, sizeof g_testkeys);
+    }
     if (g_dbg_open || g_cam_mode == 2) memset((void *)0x0054A0C0, 0, 256);
     else {
         if (vr_inject_input()) r = 1;

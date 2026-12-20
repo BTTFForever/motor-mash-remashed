@@ -377,6 +377,23 @@ All optional in Controller Setup (`[pad] rumble, menu_haptics, light_bar, trigge
   and code return addresses. An intermittent race-start crash seen twice on 2026-11-25 has not
   been caught yet; it never happens under `tools/crashcatch.py`.
 
+## Version 1.4 (2026-12-20)
+- **Sound** (`sound.h`): DirectSoundCreate returns our own objects, mixed with the music in one SDL3 stream. The game's
+  positional calls (0x41C5D0 and on) say whose sound it is and where.
+- **Window modes** (`winmode.h`, since v1.3): the window is subclassed so that the game's own procedure (0x414170) doesn't
+  rebuild its 3D device on every resize.
+- **Crash reports** (`crashlog.h`): `crash-<date>-<time>.txt` for players, once, when the game really goes down;
+  `crash.txt` logs every fault, even handled ones.
+- **Online play** (`net.h`, `netui.h`, `rules.h`): see ONLINE_DESIGN.md.
+- **Picture options** (`vkrender.h`, `vkpresent.h`): multisampling with a resolve in the render pass. UVs are interpolated
+  at the centroid, or edge pixels are looked up outside the triangle and wrap round to the far side of the texture.
+  Textures that never use coordinates outside 0..1 are clamped, so that averaging doesn't bring in the opposite edge at tile
+  borders. Mipmaps are made on the CPU, leaving colour-keyed texels out of the colour.
+- **V-Sync Variable** (`vrr_frames` in `interp.h`): whole frames per tick, evenly spaced, a little below the screen's
+  highest rate. Not used when the tick already is a whole number of refreshes (it depends
+  on the game speed: 33 ms a tick on Hard, 39.6 on Medium).
+- The F10 menu can be driven by the tests (`gametest.py`, key F10).
+
 ## Unknowns / not yet verified
 - 2026-11-21: the game is **playable on Win11**, including races, with fixes 1–3 above (user-confirmed).
 - ~~The `Ocean2.avi` codec and the playback path haven't been traced.~~ Traced 2026-11-26: Cinepak

@@ -33,6 +33,7 @@
 #define NET_MAGIC 0x314E4D4Du           /* "MMN1" */
 #define NET_PORT  19980
 #define NET_PEERS 3
+#define NET_CARS  4                     /* cars in an online race (Single Race can do 6) */
 #define NET_RING  256                   /* steps kept */
 #define NET_MAXMSG 0x260
 
@@ -726,7 +727,7 @@ static int __cdecl net_send(const void *m, int n, int to)
         e->delay = (BYTE)max(2, min(10, (int)ceil((worst + 6) / tick) + 1));
         e->speed = (BYTE)max(1, min(3, g_game_speed)); e->lean = (BYTE)g_car_lean;
         e->track = (BYTE)N_TRACK; e->crc = net_track_crc(e->track);
-        g_six_net.cars = min(g_six_want, g_six_cars);        /* the host's choice, if everybody's game can */
+        g_six_net.cars = min(NET_CARS, g_six_cars);          /* (if everybody's game can) */
         for (i = 0; i < NET_PEERS; i++) if (g_net.p[i].used && !g_net.p[i].gone) g_six_net.cars = min(g_six_net.cars, g_net.p[i].cars);
         e->cars = (BYTE)max(4, g_six_net.cars); e->seed = (BYTE)(net_random() % 12);
         for (i = 0; i < 2; i++) { e->extra[i] = (BYTE)g_extra[i]; g_six_net.extra[i] = e->extra[i]; }

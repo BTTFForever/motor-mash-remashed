@@ -182,6 +182,14 @@ static void install_render_backend(void)
         GetPrivateProfileStringA("render", "fog", "off", f, sizeof f, path);
         GetEnvironmentVariableA("MMCDA_FOG", f, sizeof f);      /* testing */
         g_fog_on = _stricmp(f, "on") == 0;
+        GetPrivateProfileStringA("render", "antialias", "4", f, sizeof f, path);
+        g_pic_aa = atoi(f) >= 8 ? 8 : atoi(f) >= 4 ? 4 : atoi(f) >= 2 ? 2 : 1;
+        GetPrivateProfileStringA("render", "far", "clean", f, sizeof f, path);
+        g_pic_far = _stricmp(f, "original") != 0;
+        GetPrivateProfileStringA("render", "hudpixels", "even", f, sizeof f, path);
+        g_pic_hud = _stricmp(f, "original") != 0;
+        GetPrivateProfileStringA("render", "vsync", "on", f, sizeof f, path);
+        g_pic_sync = _stricmp(f, "off") == 0 ? SYNC_OFF : _stricmp(f, "variable") == 0 ? SYNC_VRR : SYNC_ON;
     }
     /* Vulkan is the default; the original stays one switch away (Display > Renderer) and is
        used whenever this PC has no working Vulkan */

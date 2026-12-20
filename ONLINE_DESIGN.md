@@ -9,6 +9,7 @@ Status (2026-12-20): stages A (LAN) and B (direct address) are built: `tools/mmc
   is only the number of cars. Online the host's cars, extra characters, speed and lean are used.
 - Six cars in Knockout and Team Play: the races run but never end. Points (0x420192) exist for 2, 3 or 4 cars only, teams
   are two fixed pairs (0x634C7C..88), the Knockout order (0x4228BF) stops at 4 and the portraits don't fit.
+- Online races use four cars in every mode for now (`NET_CARS` in net.h; six ran correctly in Single Race).
 - Not tried yet: two different PCs, a real internet connection, a real router (UPnP).
 
 ## The original

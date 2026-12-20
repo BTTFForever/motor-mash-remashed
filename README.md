@@ -114,7 +114,21 @@ Running it again on a patched game updates the patch files and keeps your settin
   Renderer** switches between Original and Vulkan (applies at the next start), like the
   original game's separate DOS and DirectX versions. A PC without a working Vulkan driver
   uses the original renderer automatically.
-- Extras (F10 debug menu, or `mmcda.ini`): **smooth texture filtering** (off by default; the
+- **Picture options** (F10 > Picture, or `mmcda.ini`; choose *Save settings* to keep them):
+
+  | Option | What it does | Default |
+  |---|---|---|
+  | Anti-alias | Smooth edges: off, 2x, 4x or 8x | 4x |
+  | Far ground | *Clean* removes the shimmer from textures in the distance (mipmaps, 16x anisotropic filtering); close up they stay as sharp as in the original | Clean |
+  | Textures | *Smooth* blurs the texels together close up | Sharp |
+  | HUD pixels | *Even* draws all pixels of the HUD and menus the same size, whatever the window | Even |
+  | V-Sync | *On*; *Off* for the least delay (the picture may tear); *Variable* for G-Sync and FreeSync screens whose refresh rate isn't a multiple of the game's | On |
+  | Fog | Distance fog | Off |
+
+- **Window modes** (Vulkan): **Alt+Enter** or **F11** switches between fullscreen and a window you can resize and
+  maximise; Options > Display > Mode lists window sizes. Races fill the window whatever its shape. The size and
+  position are remembered.
+- More extras: **smooth texture filtering** (off by default; the
   original and the PS1 version both draw sharp texels) and **distance fog** per world, which
   the original game never used.
 - The **race loading screen** (track, lap record, the starter firing his gun) is laid out as
@@ -190,6 +204,13 @@ The opening movie (the Ocean and Eutechnyx logos and the Wild West intro) plays 
 full screen in 4:3 with its sound. It never played on modern Windows because the game looked for
 it through its old installer's registry entry and CD drive. Any key or button skips it.
 
+### Sound
+- The effects and the music go through a **new SDL3 mixer** instead of DirectSound. Every car has its own sounds (two
+  cars used to cut each other off), effects come from the **left or right** of the picture, and loops join cleanly.
+- **Music volume:** the slider in Options > Sound now sets the volume; it only switched the music on and off before.
+- The game follows Windows when you change to another sound device.
+- The old path is still there: `[sound] engine=dsound`.
+
 ### Better-looking cars
 - **Smooth turning:** cars rotate with the game's full 1024-step heading instead of visible
   2.8° steps.
@@ -230,12 +251,12 @@ camera can also be zoomed with **PageUp/PageDown** (**Home** resets it).
   - lifts and teleporters (which used to grab the wrong car)
 - **HUD for 6:** six portraits spaced to fit the screen, and **new 5th (purple) and 6th (grey)
   finishing rosettes**.
-- League, Knockout, Beat The Clock and Team Play stay at 4 cars, as designed.
+- League, Knockout, Beat The Clock, Team Play and online races stay at 4 cars.
 
-### Online play (new, for the next release)
+### Online play (new in v1.4)
 The 1998 game's "Connect" option works again, without DirectPlay: choose it on the players page.
 - **Host a game**, or **join** one: games on your own network are listed by themselves, or type the host's address.
-- 2 to 4 PCs, in Single Race (with the host's six cars), Knockout and Team Play. Everyone may use their own renderer,
+- 2 to 4 PCs, in Single Race, Knockout and Team Play, with four cars. Everyone may use their own renderer,
   window, camera and sound; game speed and body lean are the host's.
 - Your buttons count a few steps later (chosen from the measured connection), so a normal connection doesn't make the
   race stutter. If somebody drops out, the computer drives their car.
@@ -243,6 +264,8 @@ The 1998 game's "Connect" option works again, without DirectPlay: choose it on t
   or forward it by hand. A virtual LAN such as Tailscale, ZeroTier or Radmin VPN works too.
 - Windows Firewall asks the first time: allow it on private networks. Everyone needs the same version of the port.
 - Players in a game can see each other's network address.
+- Tested so far between copies of the game on one PC, with delay and lost messages added. Reports from real networks
+  are welcome.
 
 ### Difficulty (game speed)
 Controller Setup → **Game speed**:
@@ -265,7 +288,7 @@ saved lap records are not changed, so switching back locks them again. Normally 
 ### Debug menu (F10)
 - Load **any track** (including locked ones) for the next race.
 - Draw distance, an overview camera and other testing helpers.
-- Renderer extras: texture filtering, fog, and showing back faces (to see the models from inside).
+- **Picture** page: anti-aliasing, textures, V-Sync and fog (see the Vulkan renderer above), and showing back faces (to see the models from inside).
 
 ---
 
@@ -297,8 +320,21 @@ zoom=1.3          ; original camera height
 backend=vulkan    ; vulkan | original (also Options > Display > Renderer)
 filter=sharp      ; sharp | smooth (Vulkan)
 fog=off           ; on = distance fog (Vulkan)
+antialias=4       ; off | 2 | 4 | 8 (Vulkan)
+far=clean         ; clean | original: textures in the distance (Vulkan)
+hudpixels=even    ; even | original (Vulkan)
+vsync=on          ; on | off | variable (Vulkan)
 exclusive=on      ; off = no exclusive fullscreen in races (Vulkan)
+[sound]
+engine=sdl        ; sdl | dsound (the old way)
+stereo=1          ; 0 = effects in the middle
+music=100         ; music volume, percent
+[online]
+name=Player       ; shown to the others
+port=19980        ; UDP port
+router=0          ; 1 = ask the router to open the port when hosting
 [display]
+fullscreen=1      ; 0 = window (Vulkan)
 intro=1           ; 0 = skip the intro video
 loadscreen=2.5    ; seconds the race loading screen stays after the shot
 ```
@@ -307,7 +343,9 @@ Environment variables for testing: `MMCDA_LOG=1` (writes `mmcda.log`), `MMCDA_NO
 (turns frame interpolation off), `MMCDA_VIEW=<0-4>` (starting camera), `MMCDA_RUMBLELOG=1`
 (logs sound, surface and lap events for tuning feedback).
 
-If the game ever crashes, it writes the location to `crash.txt` in the game folder.
+If the game ever crashes, it writes a report, `crash-<date>-<time>.txt`, in the game folder: the version, Windows, the
+graphics card, your settings and what the game was doing. Your user name is left out and nothing is sent anywhere.
+Please attach it when you report the crash.
 
 ---
 

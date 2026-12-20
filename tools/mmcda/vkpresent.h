@@ -15,7 +15,7 @@
     X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) \
     X(vkCreateDevice) X(vkGetDeviceProcAddr) X(vkDestroySurfaceKHR) X(vkCreateWin32SurfaceKHR) \
     X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
-    X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR)     X(vkEnumerateDeviceExtensionProperties)
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkGetPhysicalDeviceFeatures)     X(vkEnumerateDeviceExtensionProperties)
 #define VKP_DFUNCS(X) \
     X(vkGetDeviceQueue) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) \
     X(vkAcquireNextImageKHR) X(vkQueuePresentKHR) X(vkQueueSubmit) X(vkDeviceWaitIdle) \
@@ -66,6 +66,9 @@ static struct {
     VkDeviceMemory src_mem;
     int src_w, src_h;
     int filter_linear;
+    int sync;                    /* the g_pic_sync this swapchain was made for */
+    float aniso;                 /* anisotropic filtering: the most the GPU does, 0 = none */
+    int max_samples;             /* anti-aliasing */
     int shot_pending;
     VkBuffer shot_buf;
     VkDeviceMemory shot_mem;
@@ -182,6 +185,14 @@ static int vkp_make_swapchain(void)
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;   /* vsync; the game paces itself */
+    g_vk.sync = g_pic_sync;
+    if (g_vk.sync == SYNC_OFF && !g_xr.wanted && g_speed <= 1.0) {   /* shown at once (may tear), else the newest at the next refresh */
+        VkPresentModeKHR pm[8];
+        uint32_t np = 8, k;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surf, &np, pm);
+        for (k = 0; k < np; k++) if (pm[k] == VK_PRESENT_MODE_MAILBOX_KHR) ci.presentMode = pm[k];
+        for (k = 0; k < np; k++) if (pm[k] == VK_PRESENT_MODE_IMMEDIATE_KHR) ci.presentMode = pm[k];
+    }
     if (g_xr.wanted || g_speed > 1.0) {   /* a sped-up test, or VR: the headset paces the game (xrWaitFrame); the mirror must not wait too */
         VkPresentModeKHR pm[8];
         uint32_t np = 8, k;
@@ -211,7 +222,7 @@ static int vkp_make_swapchain(void)
     if (g_vk.fse_swap) vkp_fse_acquire();
     g_vk.nimg = 8;
     vkGetSwapchainImagesKHR(g_vk.dev, g_vk.swap, &g_vk.nimg, g_vk.img);
-    log_msg("vulkan: swapchain %ux%u, %u images", g_vk.extent.width, g_vk.extent.height, g_vk.nimg);
+    log_msg("vulkan: swapchain %ux%u, %u images, present mode %d", g_vk.extent.width, g_vk.extent.height, g_vk.nimg, (int)ci.presentMode);
     return 1;
 }
 
@@ -311,6 +322,18 @@ static int vkp_init(HWND wnd)
         if (caps2 && vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep) >= 0)
             for (k = 0; k < ne; k++) if (!strcmp(ep[k].extensionName, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)) g_vk.fse_ok = 1;
     }
+    {   /* what the picture options can use */
+        VkPhysicalDeviceProperties pp;
+        VkPhysicalDeviceFeatures have;
+        static VkPhysicalDeviceFeatures want;
+        VkSampleCountFlags sc;
+        vkGetPhysicalDeviceProperties(g_vk.phys, &pp);
+        vkGetPhysicalDeviceFeatures(g_vk.phys, &have);
+        if (have.samplerAnisotropy) { want.samplerAnisotropy = VK_TRUE; g_vk.aniso = min(16.0f, pp.limits.maxSamplerAnisotropy); }
+        dci.pEnabledFeatures = &want;
+        sc = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts;
+        g_vk.max_samples = sc & VK_SAMPLE_COUNT_8_BIT ? 8 : sc & VK_SAMPLE_COUNT_4_BIT ? 4 : sc & VK_SAMPLE_COUNT_2_BIT ? 2 : 1;
+    }
     dext[1] = VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME;
     dci.enabledExtensionCount = g_vk.fse_ok ? 2 : 1;
     dci.ppEnabledExtensionNames = dext;
@@ -408,7 +431,7 @@ static void vkp_barrier(VkImage img, VkImageLayout from, VkImageLayout to,
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img;
     b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    b.subresourceRange.levelCount = 1;
+    b.subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS;
     b.subresourceRange.layerCount = 1;
     vkCmdPipelineBarrier(g_vk.cmd, ss, ds, 0, 0, NULL, 0, NULL, 1, &b);
 }
@@ -416,6 +439,7 @@ static void vkp_barrier(VkImage img, VkImageLayout from, VkImageLayout to,
 /* vkrender.h: draws the 3D batches and the 2D layer inside the frame's render pass */
 static int vr_init(void);
 static int vr_make_targets(void);
+static void vr_apply_options(void);
 static int vr_overlay(int w, int h);
 static int vr_underlay(int w, int h);
 static const BYTE *vr_under_get(int w, int h, int pitch, int bpp);
@@ -471,7 +495,7 @@ static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp,
         RECT rc;
         GetClientRect(g_vk.wnd, &rc);
         if (rc.right <= 0 || rc.bottom <= 0) { vr_end_frame(); return; }
-        if ((uint32_t)rc.right != g_vk.extent.width || (uint32_t)rc.bottom != g_vk.extent.height) {
+        if ((uint32_t)rc.right != g_vk.extent.width || (uint32_t)rc.bottom != g_vk.extent.height || g_vk.sync != g_pic_sync) {
             vkDeviceWaitIdle(g_vk.dev);
             if (!vkp_make_swapchain() || !vr_make_targets()) { vr_end_frame(); return; }
         }
@@ -482,6 +506,7 @@ static void vkp_present_body(const BYTE *bits, int w, int h, int pitch, int bpp,
         vkWaitForFences(g_vk.dev, 1, &g_vk.fence, VK_TRUE, UINT64_MAX);
         g_vk.t_fence = now_ms_qpc() - t0;
     }
+    vr_apply_options();
     if (!vr_overlay(w, h)) { vr_end_frame(); return; }
 
     /* the 2D layer as BGRA; colour 0 (nothing drawn) is transparent */

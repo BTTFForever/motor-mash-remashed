@@ -11,8 +11,8 @@
 #include "shaders_spv.h"
 
 #define VKR_FUNCS(X) \
-    X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) X(vkCreateImageView) \
-    X(vkDestroyImageView) X(vkCreateShaderModule) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) \
+    X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) X(vkDestroyRenderPass) X(vkDestroyPipeline) X(vkCreateImageView) \
+    X(vkDestroyImageView) X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) \
     X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets) \
     X(vkFreeDescriptorSets) X(vkUpdateDescriptorSets) X(vkCreateSampler) X(vkCmdBeginRenderPass) \
     X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindVertexBuffers) X(vkCmdBindDescriptorSets) \
@@ -33,7 +33,9 @@ typedef struct vkt {                    /* GPU copy of a texture */
     DWORD gen, palgen;
     void *pal;
     int keyed;
-    int filter;                         /* which sampler the descriptor set uses */
+    int levels;                         /* mipmaps */
+    int repeat;                         /* drawn with coordinates outside 0..1 */
+    int filter;                         /* which sampler the descriptor set uses (SMP_*) */
 } vkt;
 
 typedef struct rbatch {
@@ -48,19 +50,22 @@ typedef struct rbatch {
 } rbatch;
 typedef struct rmerged { rbatch *b; int first, count; } rmerged;   /* one draw of merged batches */
 
+enum { SMP_LINEAR = 1, SMP_FAR = 2, SMP_REPEAT = 4, SMP_COUNT = 8 };   /* samplers, combined */
+
 static struct {
     int ok;
     VkRenderPass pass;
-    VkImage depth;
-    VkDeviceMemory depth_mem;
-    VkImageView depth_view, views[8];
+    int samples, samples_for;            /* anti-aliasing in use, and the option it was set up for */
+    VkImage depth, msaa;
+    VkDeviceMemory depth_mem, msaa_mem;
+    VkImageView depth_view, msaa_view, views[8];
     VkFramebuffer fb[8];
     uint32_t fb_w, fb_h;
     VkDescriptorSetLayout dsl;
     VkDescriptorPool pool;
     VkPipelineLayout layout;
-    VkPipeline pipe3d, pipe2d, pipe3d_cull;
-    VkSampler smp_tex, smp_2d, smp_tex_smooth;
+    VkPipeline pipe3d, pipe2d, pipe3d_cull, pipe_hud;
+    VkSampler smp[SMP_COUNT];
     VkBuffer vb, up;
     VkDeviceMemory vb_mem, up_mem;
     BYTE *vb_ptr, *up_ptr, *ib_ptr;
@@ -144,8 +149,8 @@ static int vr_buffer(VkDeviceSize size, VkBufferUsageFlags use, VkBuffer *buf, V
     return 1;
 }
 
-static int vr_image(int w, int h, VkFormat fmt, VkImageUsageFlags use, VkImageAspectFlags aspect,
-                    VkImage *img, VkDeviceMemory *mem, VkImageView *view)
+static int vr_image_ex(int w, int h, int levels, int samples, VkFormat fmt, VkImageUsageFlags use, VkImageAspectFlags aspect,
+                       VkImage *img, VkDeviceMemory *mem, VkImageView *view)
 {
     VkImageCreateInfo ii = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -153,17 +158,22 @@ static int vr_image(int w, int h, VkFormat fmt, VkImageUsageFlags use, VkImageAs
     VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt;
     ii.extent.width = w; ii.extent.height = h; ii.extent.depth = 1;
-    ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.mipLevels = levels; ii.arrayLayers = 1; ii.samples = (VkSampleCountFlagBits)samples;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL; ii.usage = use;
-    if (vkCreateImage(g_vk.dev, &ii, NULL, img) != VK_SUCCESS) return 0;
+    if (vkCreateImage(g_vk.dev, &ii, NULL, img) != VK_SUCCESS) { *img = 0; return 0; }
     vkGetImageMemoryRequirements(g_vk.dev, *img, &mr);
     mai.allocationSize = mr.size;
     mai.memoryTypeIndex = vkp_memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(g_vk.dev, &mai, NULL, mem) != VK_SUCCESS) return 0;
+    if (vkAllocateMemory(g_vk.dev, &mai, NULL, mem) != VK_SUCCESS) { vkDestroyImage(g_vk.dev, *img, NULL); *img = 0; return 0; }
     vkBindImageMemory(g_vk.dev, *img, *mem, 0);
     vi.image = *img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
-    vi.subresourceRange.aspectMask = aspect; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
+    vi.subresourceRange.aspectMask = aspect; vi.subresourceRange.levelCount = levels; vi.subresourceRange.layerCount = 1;
     return vkCreateImageView(g_vk.dev, &vi, NULL, view) == VK_SUCCESS;
+}
+static int vr_image(int w, int h, VkFormat fmt, VkImageUsageFlags use, VkImageAspectFlags aspect,
+                    VkImage *img, VkDeviceMemory *mem, VkImageView *view)
+{
+    return vr_image_ex(w, h, 1, 1, fmt, use, aspect, img, mem, view);
 }
 
 static void vr_destroy_targets(void)
@@ -175,23 +185,27 @@ static void vr_destroy_targets(void)
     }
     if (g_vkr.depth_view) { vkDestroyImageView(g_vk.dev, g_vkr.depth_view, NULL); g_vkr.depth_view = 0; }
     if (g_vkr.depth) { vkDestroyImage(g_vk.dev, g_vkr.depth, NULL); vkFreeMemory(g_vk.dev, g_vkr.depth_mem, NULL); g_vkr.depth = 0; }
+    if (g_vkr.msaa_view) { vkDestroyImageView(g_vk.dev, g_vkr.msaa_view, NULL); g_vkr.msaa_view = 0; }
+    if (g_vkr.msaa) { vkDestroyImage(g_vk.dev, g_vkr.msaa, NULL); vkFreeMemory(g_vk.dev, g_vkr.msaa_mem, NULL); g_vkr.msaa = 0; }
 }
 
-static int vr_make_targets(void)
+static int vr_targets_at(void)
 {
     uint32_t i;
     vr_destroy_targets();
-    if (!vr_image(g_vk.extent.width, g_vk.extent.height, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+    if (g_vkr.samples > 1 && !vr_image_ex(g_vk.extent.width, g_vk.extent.height, 1, g_vkr.samples, g_vk.swap_fmt,
+                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, &g_vkr.msaa, &g_vkr.msaa_mem, &g_vkr.msaa_view)) return 0;
+    if (!vr_image_ex(g_vk.extent.width, g_vk.extent.height, 1, g_vkr.samples, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                   VK_IMAGE_ASPECT_DEPTH_BIT, &g_vkr.depth, &g_vkr.depth_mem, &g_vkr.depth_view)) return 0;
     for (i = 0; i < g_vk.nimg; i++) {
         VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         VkFramebufferCreateInfo fi = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-        VkImageView att[2];
+        VkImageView att[3];
         vi.image = g_vk.img[i]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = g_vk.swap_fmt;
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
         if (vkCreateImageView(g_vk.dev, &vi, NULL, &g_vkr.views[i]) != VK_SUCCESS) return 0;
-        att[0] = g_vkr.views[i]; att[1] = g_vkr.depth_view;
-        fi.renderPass = g_vkr.pass; fi.attachmentCount = 2; fi.pAttachments = att;
+        att[0] = g_vkr.samples > 1 ? g_vkr.msaa_view : g_vkr.views[i]; att[1] = g_vkr.depth_view; att[2] = g_vkr.views[i];
+        fi.renderPass = g_vkr.pass; fi.attachmentCount = g_vkr.samples > 1 ? 3 : 2; fi.pAttachments = att;
         fi.width = g_vk.extent.width; fi.height = g_vk.extent.height; fi.layers = 1;
         if (vkCreateFramebuffer(g_vk.dev, &fi, NULL, &g_vkr.fb[i]) != VK_SUCCESS) return 0;
     }
@@ -199,7 +213,8 @@ static int vr_make_targets(void)
     return 1;
 }
 
-static VkPipeline vr_pipeline(int depth, int cull)
+/* hud: the 2D layer with even pixels (blended) */
+static VkPipeline vr_pipeline(int depth, int cull, int hud)
 {
     VkShaderModuleCreateInfo smi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     VkShaderModule vs, ps;
@@ -223,7 +238,7 @@ static VkPipeline vr_pipeline(int depth, int cull)
     VkPipeline p = 0;
     smi.codeSize = sizeof k_vs_spv; smi.pCode = k_vs_spv;
     vkCreateShaderModule(g_vk.dev, &smi, NULL, &vs);
-    smi.codeSize = sizeof k_ps_spv; smi.pCode = k_ps_spv;
+    smi.codeSize = hud ? sizeof k_ps_hud_spv : sizeof k_ps_spv; smi.pCode = hud ? k_ps_hud_spv : k_ps_spv;
     vkCreateShaderModule(g_vk.dev, &smi, NULL, &ps);
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vs; st[0].pName = "main";
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = ps; st[1].pName = "main";
@@ -233,7 +248,12 @@ static VkPipeline vr_pipeline(int depth, int cull)
     vps.viewportCount = 1; vps.scissorCount = 1;
     rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE; rs.lineWidth = 1;
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples = (VkSampleCountFlagBits)g_vkr.samples;
+    if (hud) {
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstColorBlendFactor = cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    }
     ds.depthTestEnable = depth; ds.depthWriteEnable = depth; ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     cba.colorWriteMask = 0xF;
     cbs.attachmentCount = 1; cbs.pAttachments = &cba;
@@ -244,7 +264,78 @@ static VkPipeline vr_pipeline(int depth, int cull)
     pci.pColorBlendState = &cbs; pci.pDynamicState = &dys;
     pci.layout = g_vkr.layout; pci.renderPass = g_vkr.pass;
     if (vkCreateGraphicsPipelines(g_vk.dev, VK_NULL_HANDLE, 1, &pci, NULL, &p) != VK_SUCCESS) log_msg("vulkan: pipeline failed");
+    vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, ps, NULL);
     return p;
+}
+
+/* the render pass and pipelines for the chosen anti-aliasing: with it, the picture is drawn into
+   an image with several samples per pixel and averaged ("resolved") into the window's at the end */
+static int vr_make_pass(void)
+{
+    VkAttachmentDescription at[3] = { 0 };
+    VkAttachmentReference cr = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }, dr = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL },
+                          rr = { 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription sp = { 0 };
+    VkSubpassDependency dep = { 0 };
+    VkRenderPassCreateInfo rpi = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+    int ms = g_vkr.samples > 1;
+    if (g_vkr.pass) vkDestroyRenderPass(g_vk.dev, g_vkr.pass, NULL);
+    if (g_vkr.pipe3d) vkDestroyPipeline(g_vk.dev, g_vkr.pipe3d, NULL);
+    if (g_vkr.pipe3d_cull) vkDestroyPipeline(g_vk.dev, g_vkr.pipe3d_cull, NULL);
+    if (g_vkr.pipe2d) vkDestroyPipeline(g_vk.dev, g_vkr.pipe2d, NULL);
+    if (g_vkr.pipe_hud) vkDestroyPipeline(g_vk.dev, g_vkr.pipe_hud, NULL);
+    g_vkr.pass = 0; g_vkr.pipe3d = g_vkr.pipe3d_cull = g_vkr.pipe2d = g_vkr.pipe_hud = 0;
+    at[0].format = g_vk.swap_fmt; at[0].samples = (VkSampleCountFlagBits)g_vkr.samples;
+    at[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; at[0].storeOp = ms ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+    at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    at[0].finalLayout = ms ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    at[1] = at[0];
+    at[1].format = VK_FORMAT_D32_SFLOAT; at[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    at[2] = at[0];
+    at[2].samples = VK_SAMPLE_COUNT_1_BIT; at[2].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at[2].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    at[2].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sp.colorAttachmentCount = 1; sp.pColorAttachments = &cr; sp.pDepthStencilAttachment = &dr;
+    if (ms) sp.pResolveAttachments = &rr;
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL; dep.dstSubpass = 0;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    dep.dstStageMask = dep.srcStageMask;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    rpi.attachmentCount = ms ? 3 : 2; rpi.pAttachments = at; rpi.subpassCount = 1; rpi.pSubpasses = &sp;
+    rpi.dependencyCount = 1; rpi.pDependencies = &dep;
+    if (vkCreateRenderPass(g_vk.dev, &rpi, NULL, &g_vkr.pass) != VK_SUCCESS) return 0;
+    g_vkr.pipe3d = vr_pipeline(1, 0, 0);
+    g_vkr.pipe3d_cull = vr_pipeline(1, 1, 0);
+    g_vkr.pipe2d = vr_pipeline(0, 0, 0);
+    g_vkr.pipe_hud = vr_pipeline(0, 0, 1);
+    return g_vkr.pipe3d && g_vkr.pipe3d_cull && g_vkr.pipe2d && g_vkr.pipe_hud;
+}
+
+/* the window's images, its size or the anti-aliasing changed (the GPU is idle) */
+static int vr_make_targets(void)
+{
+    if (!g_vkr.pass) return 1;           /* vr_init makes them */
+    if (vr_targets_at()) return 1;
+    if (g_vkr.samples == 1) return 0;
+    log_msg("vulkan: no memory for %dx anti-aliasing at this size, off", g_vkr.samples);
+    vr_destroy_targets();
+    g_vkr.samples = 1;
+    return vr_make_pass() && vr_targets_at();
+}
+
+/* between frames: the anti-aliasing option changed */
+static void vr_apply_options(void)
+{
+    if (g_vkr.samples_for == g_pic_aa) return;
+    g_vkr.samples_for = g_pic_aa;
+    vkDeviceWaitIdle(g_vk.dev);
+    vr_destroy_targets();
+    g_vkr.samples = min(g_vkr.samples_for, g_vk.max_samples);
+    if (!vr_make_pass() && g_vkr.samples > 1) { g_vkr.samples = 1; vr_make_pass(); }
+    vr_make_targets();
+    log_msg("vulkan: anti-aliasing %dx", g_vkr.samples);
 }
 
 static void vr_set_texture_desc(vkt *t, VkSampler s)
@@ -273,11 +364,7 @@ static void vr_free_texture(vkt *t)
 
 static int vr_init(void)
 {
-    VkAttachmentDescription at[2] = { 0 };
-    VkAttachmentReference cr = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }, dr = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
-    VkSubpassDescription sp = { 0 };
-    VkSubpassDependency dep = { 0 };
-    VkRenderPassCreateInfo rpi = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+    int i;
     VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
     VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     VkDescriptorPoolSize psz = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192 };
@@ -289,22 +376,7 @@ static int vr_init(void)
 #define X(f) f = (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f);
     VKR_FUNCS(X)
 #undef X
-    at[0].format = g_vk.swap_fmt; at[0].samples = VK_SAMPLE_COUNT_1_BIT;
-    at[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; at[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    at[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; at[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    at[1] = at[0];
-    at[1].format = VK_FORMAT_D32_SFLOAT; at[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sp.colorAttachmentCount = 1; sp.pColorAttachments = &cr; sp.pDepthStencilAttachment = &dr;
-    dep.srcSubpass = VK_SUBPASS_EXTERNAL; dep.dstSubpass = 0;
-    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dep.dstStageMask = dep.srcStageMask;
-    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    rpi.attachmentCount = 2; rpi.pAttachments = at; rpi.subpassCount = 1; rpi.pSubpasses = &sp;
-    rpi.dependencyCount = 1; rpi.pDependencies = &dep;
-    if (vkCreateRenderPass(g_vk.dev, &rpi, NULL, &g_vkr.pass) != VK_SUCCESS) return 0;
+    g_vkr.samples = 1;
     dli.bindingCount = 1; dli.pBindings = &b;
     vkCreateDescriptorSetLayout(g_vk.dev, &dli, NULL, &g_vkr.dsl);
     dpi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -313,24 +385,28 @@ static int vr_init(void)
     pli.setLayoutCount = 1; pli.pSetLayouts = &g_vkr.dsl;
     pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(g_vk.dev, &pli, NULL, &g_vkr.layout);
-    si.magFilter = si.minFilter = VK_FILTER_NEAREST;   /* the original look; linear is an option later */
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    si.maxLod = 0;
-    vkCreateSampler(g_vk.dev, &si, NULL, &g_vkr.smp_tex);
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;     /* the "smooth" texture option */
-    vkCreateSampler(g_vk.dev, &si, NULL, &g_vkr.smp_tex_smooth);
-    si.magFilter = si.minFilter = VK_FILTER_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    vkCreateSampler(g_vk.dev, &si, NULL, &g_vkr.smp_2d);
-    g_vkr.pipe3d = vr_pipeline(1, 0);
-    g_vkr.pipe3d_cull = vr_pipeline(1, 1);
-    g_vkr.pipe2d = vr_pipeline(0, 0);
+    for (i = 0; i < SMP_COUNT; i++) {
+        /* near: hard texels (the original look) or smoothed. Far: the original picks single texels, which
+           shimmer; or averaged copies of the texture, at up to 16 places along the slope. Textures that are
+           never drawn past their edge stop there, so that the opposite edge does not show as a hairline. */
+        si.magFilter = i & SMP_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        si.minFilter = i & (SMP_LINEAR | SMP_FAR) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        si.mipmapMode = i & SMP_FAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.maxLod = i & SMP_FAR ? 16.0f : 0.0f;
+        si.anisotropyEnable = i & SMP_FAR && g_vk.aniso > 1; si.maxAnisotropy = si.anisotropyEnable ? g_vk.aniso : 1;
+        si.addressModeU = si.addressModeV = si.addressModeW =
+            i & SMP_REPEAT ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        vkCreateSampler(g_vk.dev, &si, NULL, &g_vkr.smp[i]);
+    }
+    g_vkr.samples_for = g_pic_aa;
+    g_vkr.samples = min(g_vkr.samples_for, g_vk.max_samples);
+    if (!vr_make_pass()) return 0;
     if (!vr_buffer(VR_VB_SIZE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &g_vkr.vb, &g_vkr.vb_mem, &g_vkr.vb_ptr)) return 0;
     if (!vr_buffer(VR_VB_SIZE / sizeof(rvert) * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &g_vkr.ib, &g_vkr.ib_mem, &g_vkr.ib_ptr)) return 0;
     if (!vr_buffer(VR_UP_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g_vkr.up, &g_vkr.up_mem, &g_vkr.up_ptr)) return 0;
     if (!vr_make_targets()) return 0;
     g_vkr.ok = 1;
-    log_msg("vulkan: 3D renderer ready");
+    log_msg("vulkan: 3D renderer ready (anti-aliasing %dx, anisotropic filtering up to %.0fx)", g_vkr.samples, g_vk.aniso);
     return 1;
 }
 
@@ -342,7 +418,7 @@ static int vr_overlay(int w, int h)   /* the image the 2D layer is uploaded to (
     if (!vr_image(w, h, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                   VK_IMAGE_ASPECT_COLOR_BIT, &g_vkr.overlay.img, &g_vkr.overlay.mem, &g_vkr.overlay.view)) return 0;
     g_vkr.overlay.w = w; g_vkr.overlay.h = h;
-    vr_set_texture_desc(&g_vkr.overlay, g_vkr.smp_2d);
+    vr_set_texture_desc(&g_vkr.overlay, g_vkr.smp[0]);
     g_vk.src = g_vkr.overlay.img;
     return 1;
 }
@@ -354,7 +430,7 @@ static int vr_underlay(int w, int h)
     if (!vr_image(w, h, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                   VK_IMAGE_ASPECT_COLOR_BIT, &g_vkr.underlay.img, &g_vkr.underlay.mem, &g_vkr.underlay.view)) return 0;
     g_vkr.underlay.w = w; g_vkr.underlay.h = h;
-    vr_set_texture_desc(&g_vkr.underlay, g_vkr.smp_2d);
+    vr_set_texture_desc(&g_vkr.underlay, g_vkr.smp[0]);
     g_vk.src_under = g_vkr.underlay.img;
     return 1;
 }
@@ -388,16 +464,42 @@ static void vr_tex_free(vtex *t)
 static DWORD vr_tex_palgen(vsurf *s) { return s->pal ? s->pal->gen : 0; }
 
 /* convert a texture's surface to BGRA in the upload buffer; returns offset or -1 */
-static long vr_stage_texture(vtex *t, int *keyed)
+static int vr_levels(int w, int h) { int n = 1; while (w > 1 || h > 1) { w = max(1, w / 2); h = max(1, h / 2); n++; } return n; }
+
+/* the next smaller copy of a texture: 2x2 texels averaged, transparent ones left out of the colour */
+static void vr_half(const DWORD *a, int w, int h, DWORD *d, int dw, int dh)
 {
+    int x, y, k;
+    for (y = 0; y < dh; y++)
+        for (x = 0; x < dw; x++) {
+            int x0 = min(x * 2, w - 1), x1 = min(x * 2 + 1, w - 1), y0 = min(y * 2, h - 1), y1 = min(y * 2 + 1, h - 1);
+            DWORD c[4], al = 0, r = 0, g = 0, b = 0, n = 0;
+            c[0] = a[y0 * w + x0]; c[1] = a[y0 * w + x1]; c[2] = a[y1 * w + x0]; c[3] = a[y1 * w + x1];
+            for (k = 0; k < 4; k++) al += c[k] >> 24;
+            for (k = 0; k < 4; k++) {
+                DWORD q = al ? c[k] >> 24 : 1;
+                r += ((c[k] >> 16) & 255) * q; g += ((c[k] >> 8) & 255) * q; b += (c[k] & 255) * q; n += q;
+            }
+            *d++ = ((al + 2) / 4) << 24 | ((r + n / 2) / n) << 16 | ((g + n / 2) / n) << 8 | ((b + n / 2) / n);
+        }
+}
+
+static long vr_stage_texture(vtex *t, int levels, int *keyed)
+{
+    static DWORD *work; static size_t work_size;     /* (the upload buffer is slow to read back) */
     vsurf *s = t->surf;
     int x, y, w = s->w, h = s->h;
     size_t need = (size_t)w * h * 4;
     DWORD *d;
     DWORD key = s->has_ck ? s->ck_src.dwColorSpaceLowValue : 0;
     int use_key = s->has_ck;
+    if (levels > 1) {
+        int i, lw = w, lh = h;
+        for (i = 1; i < levels; i++) { lw = max(1, lw / 2); lh = max(1, lh / 2); need += (size_t)lw * lh * 4; }
+    }
     if (g_vkr.up_used + need > VR_UP_SIZE) return -1;
-    d = (DWORD *)(g_vkr.up_ptr + g_vkr.up_used);
+    if (work_size < need) { free(work); work = (DWORD *)malloc(need); work_size = work ? need : 0; if (!work) return -1; }
+    d = work;
     *keyed = 0;
     if (s->bpp == 32) {   /* already BGRA (the VR controller models) */
         for (y = 0; y < h; y++) memcpy(d + (size_t)y * w, s->bits + (size_t)y * s->pitch, (size_t)w * 4);
@@ -424,7 +526,7 @@ static long vr_stage_texture(vtex *t, int *keyed)
     if (*keyed) {
         /* transparent texels take the colour of an opaque neighbour, so smooth filtering does
            not blend the (often black or magenta) key colour into the edges */
-        DWORD *p = (DWORD *)(g_vkr.up_ptr + g_vkr.up_used);
+        DWORD *p = work;
         for (y = 0; y < h; y++)
             for (x = 0; x < w; x++) {
                 static const int nx[4] = { -1, 1, 0, 0 }, ny[4] = { 0, 0, -1, 1 };
@@ -441,6 +543,15 @@ static long vr_stage_texture(vtex *t, int *keyed)
     }
     {
         long off = (long)g_vkr.up_used;
+        const DWORD *a = work;
+        int i, lw = w, lh = s->h;
+        for (i = 1; i < levels; i++) {
+            DWORD *b = (DWORD *)a + (size_t)lw * lh;
+            int nw = max(1, lw / 2), nh = max(1, lh / 2);
+            vr_half(a, lw, lh, b, nw, nh);
+            a = b; lw = nw; lh = nh;
+        }
+        memcpy(g_vkr.up_ptr + off, work, need);
         g_vkr.up_used = (g_vkr.up_used + need + 15) & ~(size_t)15;
         return off;
     }
@@ -448,51 +559,66 @@ static long vr_stage_texture(vtex *t, int *keyed)
 
 static void vr_upload(VkCommandBuffer cmd, vkt *k, long off)
 {
-    VkBufferImageCopy cp = { 0 };
+    VkBufferImageCopy cp[16] = { 0 };
+    int i, n = min(max(1, k->levels), 16), w = k->w, h = k->h;
     vkp_barrier(k->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    cp.bufferOffset = off;
-    cp.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; cp.imageSubresource.layerCount = 1;
-    cp.imageExtent.width = k->w; cp.imageExtent.height = k->h; cp.imageExtent.depth = 1;
-    vkCmdCopyBufferToImage(cmd, g_vkr.up, k->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    for (i = 0; i < n; i++) {
+        cp[i].bufferOffset = off;
+        cp[i].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; cp[i].imageSubresource.layerCount = 1;
+        cp[i].imageSubresource.mipLevel = i;
+        cp[i].imageExtent.width = w; cp[i].imageExtent.height = h; cp[i].imageExtent.depth = 1;
+        off += (long)w * h * 4;
+        w = max(1, w / 2); h = max(1, h / 2);
+    }
+    vkCmdCopyBufferToImage(cmd, g_vkr.up, k->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n, cp);
     vkp_barrier(k->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
+/* the sampler a descriptor set uses (called while no frame is in flight: the last one's fence was waited for) */
+static void vr_use_sampler(vkt *k, int filter)
+{
+    VkDescriptorImageInfo ii;
+    VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    if (k->filter == filter || !k->set) return;
+    k->filter = filter;
+    ii.sampler = g_vkr.smp[filter]; ii.imageView = k->view; ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    w.dstSet = k->set; w.dstBinding = 0; w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
+    vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
+}
+
 /* make sure t has an up-to-date GPU image (records the upload into cmd) */
-static vkt *vr_texture(VkCommandBuffer cmd, vtex *t)
+static vkt *vr_texture(VkCommandBuffer cmd, vtex *t, const rvert *v, int n)   /* v, n: what it is about to be drawn on */
 {
     vkt *k;
     vsurf *s;
-    int filter = t && t->smooth ? 1 : g_vr_filter;
+    int filter = ((t && t->smooth) || g_vr_filter ? SMP_LINEAR : 0) | (g_pic_far ? SMP_FAR : 0), rep = 0;
     if (!t || !(s = t->surf) || !s->bits) return &g_vkr.white;
     k = (vkt *)t->gpu;
-    if (k && (k->w != s->w || k->h != s->h)) { vr_free_texture(k); free(k); k = NULL; t->gpu = NULL; }
+    if (k && (k->w != s->w || k->h != s->h || (k->levels > 1) != (g_pic_far && (s->w > 1 || s->h > 1)))) {
+        rep = k->repeat; vr_free_texture(k); free(k); k = NULL; t->gpu = NULL;
+    }
     if (!k) {
         k = (vkt *)calloc(1, sizeof *k);
-        k->w = s->w; k->h = s->h;
-        if (!vr_image(k->w, k->h, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        k->w = s->w; k->h = s->h; k->repeat = rep;
+        k->levels = g_pic_far ? vr_levels(k->w, k->h) : 1;
+        if (!vr_image_ex(k->w, k->h, k->levels, 1, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                       VK_IMAGE_ASPECT_COLOR_BIT, &k->img, &k->mem, &k->view)) { free(k); return &g_vkr.white; }
-        k->filter = filter;
-        vr_set_texture_desc(k, k->filter ? g_vkr.smp_tex_smooth : g_vkr.smp_tex);
+        k->filter = filter | (rep ? SMP_REPEAT : 0);
+        vr_set_texture_desc(k, g_vkr.smp[k->filter]);
         k->gen = s->gen - 1;
         t->gpu = k;
     }
-    if (k->filter != filter && k->set) {   /* the texture option changed: point the set at the other sampler */
-        static int idle_gen = -1;
-        VkDescriptorImageInfo ii;
-        VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-        if (idle_gen != g_vr_filter) { vkDeviceWaitIdle(g_vk.dev); idle_gen = g_vr_filter; }   /* sets may be in use */
-        k->filter = filter;
-        ii.sampler = k->filter ? g_vkr.smp_tex_smooth : g_vkr.smp_tex; ii.imageView = k->view;
-        ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        w.dstSet = k->set; w.dstBinding = 0; w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
-        vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
+    if (!k->repeat && v) {   /* drawn past its edges? */
+        int i;
+        for (i = 0; i < n; i++) if (v[i].uv[0] < -0.02f || v[i].uv[0] > 1.02f || v[i].uv[1] < -0.02f || v[i].uv[1] > 1.02f) { k->repeat = 1; break; }
     }
+    vr_use_sampler(k, filter | (k->repeat ? SMP_REPEAT : 0));
     if (k->gen != s->gen || k->pal != (void *)s->pal || k->palgen != vr_tex_palgen(s) || t->gpu_gen == 0) {
-        long off = vr_stage_texture(t, &k->keyed);
+        long off = vr_stage_texture(t, k->levels, &k->keyed);
         if (off >= 0) {
             vr_upload(cmd, k, off);
             k->gen = s->gen; k->pal = s->pal; k->palgen = vr_tex_palgen(s); t->gpu_gen = 1;
@@ -940,7 +1066,7 @@ static void vr_record_body(VkCommandBuffer cmd, uint32_t idx, int dx, int dy, in
     VkClearValue cv[2];
     VkDeviceSize zero = 0;
     double kx = (double)dw / mode_w, ky = (double)dh / mode_h;
-    int i, n2d;
+    int i, n2d, hud_even = g_pic_hud;     /* (the option can change at any moment) */
     rvert *ov;
     /* texture uploads first (outside the render pass) */
     g_vkr.up_used = 0;
@@ -951,14 +1077,16 @@ static void vr_record_body(VkCommandBuffer cmd, uint32_t idx, int dx, int dy, in
         *(DWORD *)g_vkr.up_ptr = 0xFFFFFFFF;
         g_vkr.up_used = 16;
         vr_upload(cmd, &g_vkr.white, 0);
-        vr_set_texture_desc(&g_vkr.white, g_vkr.smp_tex);
+        vr_set_texture_desc(&g_vkr.white, g_vkr.smp[0]);
     }
     {
         double t0 = now_ms_qpc();
         size_t up0 = g_vkr.up_used;
-        for (i = 0; i < g_vkr.nb; i++) if (!g_vkr.b[i].clear) vr_texture(cmd, g_vkr.b[i].tex);
+        for (i = 0; i < g_vkr.nb; i++) if (!g_vkr.b[i].clear) vr_texture(cmd, g_vkr.b[i].tex, g_vkr.v + g_vkr.b[i].first, g_vkr.b[i].count);
         g_perf_tex += now_ms_qpc() - t0; g_perf_upbytes += g_vkr.up_used - up0;
     }
+    vr_use_sampler(&g_vkr.overlay, hud_even ? SMP_LINEAR : 0);
+    vr_use_sampler(&g_vkr.underlay, hud_even ? SMP_LINEAR : 0);
     /* the 2D layer: a quad over the whole game picture */
     n2d = g_vkr.nv;
     if ((ov = vr_alloc(6))) {
@@ -1077,8 +1205,8 @@ static void vr_record_body(VkCommandBuffer cmd, uint32_t idx, int dx, int dy, in
         /* the 2D that was there before the 3D (e.g. the menu background), after the clears */
         VkViewport uv = { (float)dx, (float)dy, (float)dw, (float)dh, 0, 1 };
         VkRect2D us = { { dx, dy }, { (uint32_t)dw, (uint32_t)dh } };
-        float fogc[4] = { 0, 0, 0, 1 };
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkr.pipe2d);
+        float fogc[4] = { hud_even ? (float)mode_w : 0, hud_even ? (float)mode_h : 0, 0, 1 };
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_even ? g_vkr.pipe_hud : g_vkr.pipe2d);
         vkCmdSetViewport(cmd, 0, 1, &uv);
         vkCmdSetScissor(cmd, 0, 1, &us);
         vkCmdPushConstants(cmd, g_vkr.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, fogc);
@@ -1126,8 +1254,8 @@ static void vr_record_body(VkCommandBuffer cmd, uint32_t idx, int dx, int dy, in
     if (ov && g_vkr.overlay.set) {
         VkViewport vpt = { (float)dx, (float)dy, (float)dw, (float)dh, 0, 1 };
         VkRect2D sc = { { dx, dy }, { (uint32_t)dw, (uint32_t)dh } };
-        float fogc[4] = { 0, 0, 0, 1 };
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkr.pipe2d);
+        float fogc[4] = { hud_even ? (float)mode_w : 0, hud_even ? (float)mode_h : 0, 0, 1 };
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_even ? g_vkr.pipe_hud : g_vkr.pipe2d);
         vkCmdSetViewport(cmd, 0, 1, &vpt);
         vkCmdSetScissor(cmd, 0, 1, &sc);
         vkCmdPushConstants(cmd, g_vkr.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, fogc);
@@ -1277,7 +1405,7 @@ static int vr_xr_prepare(VkCommandBuffer cmd, const float head[3])
     DWORD *ib;
     int out = 0;
     if (!g_xw.ok || !g_xw.nv) return 0;
-    for (i = 0; i < g_xw.nb; i++) vr_texture(cmd, g_xw.b[i].tex);
+    for (i = 0; i < g_xw.nb; i++) vr_texture(cmd, g_xw.b[i].tex, g_xw.v + g_xw.b[i].first, g_xw.b[i].count);
     n0 = g_xw.nv;
     for (i = 0; i < g_xw.nd; i++) {            /* decals: upright quads facing the head */
         xwd *d = &g_xw.d[i];
@@ -1287,7 +1415,7 @@ static int vr_xr_prepare(VkCommandBuffer cmd, const float head[3])
         static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
         rvert *v;
         int k;
-        vr_texture(cmd, d->tex);
+        vr_texture(cmd, d->tex, NULL, 0);
         l = sqrtf(dir[0] * dir[0] + dir[2] * dir[2]);
         fl = sqrtf(full[0] * full[0] + full[1] * full[1] + full[2] * full[2]);
         if (fl < 1e-3f) continue;

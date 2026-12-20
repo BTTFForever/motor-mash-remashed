@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 k32 = ctypes.WinDLL("kernel32", use_last_error=True); u32 = ctypes.WinDLL("user32", use_last_error=True)
 u32.CreateDesktopW.restype = ctypes.c_void_p
 k32.OpenProcess.restype = ctypes.c_void_p
-KEYS = {"ENTER": 0x1C, "ESC": 0x01, "UP": 0xC8, "DOWN": 0xD0, "LEFT": 0xCB, "RIGHT": 0xCD, "SPACE": 0x39}
+KEYS = {"ENTER": 0x1C, "ESC": 0x01, "UP": 0xC8, "DOWN": 0xD0, "LEFT": 0xCB, "RIGHT": 0xCD, "SPACE": 0x39, "F10": 0x44}
 
 
 class STARTUPINFO(ctypes.Structure):

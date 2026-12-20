@@ -51,6 +51,13 @@ static double now_ms_qpc(void)
 static volatile int g_fog_on;          /* extra: distance fog in races ([render] fog), both renderers */
 static volatile float g_fog_topdown;   /* top-down camera height while that view is on, else 0 (cams.h) */
 static volatile int g_vr_filter;      /* 3D textures: 0 sharp (as the original), 1 smooth */
+/* Vulkan picture options (F10 > Picture, mmcda.ini [render]); the renderer picks up a change by itself */
+static volatile int g_pic_aa = 4;     /* anti-aliasing: samples per pixel, 1 = off */
+static volatile int g_pic_far = 1;    /* far textures: smaller copies and anisotropic filtering, no shimmer */
+static volatile int g_pic_hud = 1;    /* 2D layer: every pixel the same size whatever the window */
+enum { SYNC_ON, SYNC_OFF, SYNC_VRR };
+static volatile int g_pic_sync = SYNC_ON;
+static const char *const k_sync_ini[3] = { "on", "off", "variable" };
 static volatile int g_vr_backfaces;   /* test mode: draw back faces too (D3DRM culls them) */
 static volatile int g_vr_2d_only;   /* a full-screen 2D page (controller setup): no see-through black */
 static volatile int g_shot_force;   /* debug: ask the Vulkan presenter to capture this frame */
@@ -85,7 +92,7 @@ static void render_menu_poll(void);   /* render.h */
 static void interp_on_viewport(void *vp);
 static void interp_on_teardown(void);
 
-#define MM_VERSION "1.4 (development)"   /* in crash reports; set for each release */
+#define MM_VERSION "1.4"   /* in crash reports; set for each release */
 #define LOG_RING 60
 static char g_log_ring[LOG_RING][200];   /* the last messages, for a crash report, logging on or not */
 static volatile LONG g_log_n;
@@ -833,6 +840,14 @@ static void save_render_options(void)
     snprintf(path, sizeof path, "%smmcda.ini", g_home);
     WritePrivateProfileStringA("render", "filter", g_vr_filter ? "smooth" : "sharp", path);
     WritePrivateProfileStringA("render", "fog", g_fog_on ? "on" : "off", path);
+    {
+        char v[8];
+        snprintf(v, sizeof v, "%d", g_pic_aa);
+        WritePrivateProfileStringA("render", "antialias", g_pic_aa > 1 ? v : "off", path);
+    }
+    WritePrivateProfileStringA("render", "far", g_pic_far ? "clean" : "original", path);
+    WritePrivateProfileStringA("render", "hudpixels", g_pic_hud ? "even" : "original", path);
+    WritePrivateProfileStringA("render", "vsync", k_sync_ini[g_pic_sync], path);
 }
 
 static void vr_subclass(HWND wnd);   /* vrexport.h */
