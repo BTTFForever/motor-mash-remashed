@@ -128,7 +128,8 @@ static void six_prepare(void)
         log_msg("six: race with %d cars (extra characters %d %d)", want, SIX_CHAR(4), want > 5 ? SIX_CHAR(5) : -1);
     } else if (g_six_cars > 4)
         log_msg("six: %d-car race (mode %d, game type %d)", n, G_I32(0x00634C20), G_I32(0x0043F36C));
-    six_hud_spacing(g_six_active ? 34 : 40);   /* 6 rows + rosette fit in 240 */
+    /* 6 rows + rosette fit in 240 rows, or in the 200 of a 320x200 race */
+    six_hud_spacing(!g_six_active ? 40 : G_I16(0x0062FB08) == 200 ? 28 : 34);
 }
 
 /* ---- main menu: two more racer slots (rows 11 and 12) above the top two portraits ----

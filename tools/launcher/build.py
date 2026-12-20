@@ -29,7 +29,7 @@ def stage():
         "D3DImm.dll": os.path.join(TOOLS, "dgVoodoo2", "MS", "x86", "D3DImm.dll"),
         "dgVoodoo.conf": os.path.join(GAME, "dgVoodoo.conf"),
         # SDL3 (x86) for native controller support; MMCDA.dll loads it at run time
-        "SDL3.dll": os.path.join(TOOLS, "mmcda", "third_party", "SDL3", "SDL3-3.4.20", "lib", "x86", "SDL3.dll"),
+        "SDL3.dll": os.path.join(TOOLS, "mmcda", "third_party", "SDL3", "SDL3-3.4.22", "lib", "x86", "SDL3.dll"),
     }
     for n in ("d3drm.dll", "d3drm8f.dll", "d3drm16f.dll", "d3drm24f.dll", "d3drm32f.dll", "d3dxof.dll"):
         files[n] = os.path.join(GAME, n)

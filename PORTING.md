@@ -394,6 +394,13 @@ All optional in Controller Setup (`[pad] rumble, menu_haptics, light_bar, trigge
   on the game speed: 33 ms a tick on Hard, 39.6 on Medium).
 - The F10 menu can be driven by the tests (`gametest.py`, key F10).
 
+## Version 1.4.1 (2026-12-20)
+- **Race resolution:** a new Set.ini has -1 in the settings word 0x43F20C, which the game takes as 320x200. Six portraits
+  need 238 rows of HUD, so the last was cut off; and with Vulkan the Mode row lists window sizes, so it could not be changed.
+  New settings start at 1024x576, Vulkan never stays at 320x200 (`race_mode_default` in `debugmenu.h`), and portraits are
+  28 px apart in a 320x200 race with the original renderer.
+- **SDL 3.4.22** in place of 3.4.20.
+
 ## Unknowns / not yet verified
 - 2026-11-21: the game is **playable on Win11**, including races, with fixes 1–3 above (user-confirmed).
 - ~~The `Ocean2.avi` codec and the playback path haven't been traced.~~ Traced 2026-11-26: Cinepak

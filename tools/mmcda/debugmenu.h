@@ -353,11 +353,27 @@ static int __cdecl loadpage_hook(void)
     return r;
 }
 
+/* The race resolution is part of the settings word 0x43F20C: bits 8-9, or 10-11 with hardware acceleration
+   (0x8000); 0 = 320x200, 3 = 800x600, which is our 1024x576 (enum_modes_hook). A new Set.ini has -1, which the
+   game takes as 320x200: too few rows for the HUD with six cars. And with Vulkan the menu's Mode row lists window
+   sizes, so nobody could change it there. New settings start at 1024x576, and Vulkan never stays at 320x200. */
+static void race_mode_default(void)
+{
+    DWORD w = G_I32(0x0043F20C);
+    int shift = w & 0x8000 ? 10 : 8;
+    if (w == 0xFFFFFFFF) w = 0x0FFF;
+    else if (g_render_vulkan && !(w >> shift & 3)) w |= 3u << shift;
+    else return;
+    G_I32(0x0043F20C) = w;
+    log_msg("race resolution: 1024x576 (settings %04lX)", w);
+}
+
 static PFN_VOIDINT g_menudraw_orig;
 static int g_dbg_page;                  /* a menu page was drawn with the F10 menu open */
 static int __cdecl menudraw_hook(void)
 {
     font_capture();
+    race_mode_default();
     if (g_nosave_until && GetTickCount() - g_nosave_until > 0x80000000u) {   /* until g_nosave_until */
         static const char *msg = "No saved games";
         int i, w = 0;

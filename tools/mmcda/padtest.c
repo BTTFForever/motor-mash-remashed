@@ -1,5 +1,5 @@
 /* padtest: list SDL3 gamepads and print their state for a few seconds (x86 build).
-   cl /nologo /I third_party\SDL3\SDL3-3.4.20\include padtest.c third_party\SDL3\SDL3-3.4.20\lib\x86\SDL3.lib */
+   cl /nologo /I third_party\SDL3\SDL3-3.4.22\include padtest.c third_party\SDL3\SDL3-3.4.22\lib\x86\SDL3.lib */
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
 #include <stdio.h>

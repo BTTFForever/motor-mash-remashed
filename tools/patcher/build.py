@@ -18,7 +18,7 @@ VCVARS = r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\
 # (resource id, installed name, source, keep an existing copy)
 PAYLOAD = [
     (101, "MMCDA.dll", os.path.join(TOOLS, "mmcda", "MMCDA.dll"), 0),
-    (102, "SDL3.dll", os.path.join(TOOLS, "mmcda", "third_party", "SDL3", "SDL3-3.4.20", "lib", "x86", "SDL3.dll"), 0),
+    (102, "SDL3.dll", os.path.join(TOOLS, "mmcda", "third_party", "SDL3", "SDL3-3.4.22", "lib", "x86", "SDL3.dll"), 0),
     (103, "DDraw.dll", os.path.join(TOOLS, "dgVoodoo2", "MS", "x86", "DDraw.dll"), 0),
     (104, "D3DImm.dll", os.path.join(TOOLS, "dgVoodoo2", "MS", "x86", "D3DImm.dll"), 0),
     (105, "dgVoodoo.conf", os.path.join(HERE, "dgVoodoo.conf"), 1),
