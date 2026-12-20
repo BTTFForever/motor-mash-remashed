@@ -89,7 +89,7 @@ static double now_ms(void)
     LARGE_INTEGER c;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&c);
-    return c.QuadPart * 1000.0 / f.QuadPart;
+    return c.QuadPart * 1000.0 / f.QuadPart * g_speed;
 }
 
 static struct tracked *trk_find(void *f, int add)
@@ -190,6 +190,7 @@ static HRESULT WINAPI h_vp_render(void *vp, void *scene)
     int i, n = 0;
     float alpha;
     static struct tracked *list[MAX_TRACK];
+    if (testaid_skip_draw()) return 0;
     if (g_census_frame) g_census_frame();
     if (g_race_active && !g_in_extra) vr_capture();       /* logic done, nothing blended yet */
     if (!g_interp_on || !g_race_active) {
@@ -330,6 +331,7 @@ static int __cdecl limiter_hook(void)
        with smoothing off: the controller and car code use it) */
     g_race_active = g_race_seen;
     g_race_seen = 0;
+    testaid_tick(g_race_active);
     if (!g_interp_on) {
         /* no smoothing: still honour a slower game speed by waiting out the longer tick */
         static double last;
@@ -384,8 +386,8 @@ static int __cdecl limiter_hook(void)
     for (;;) {
         now = now_ms();
         if (now - g_tick_start >= TICK_MS) break;
-        if (!g_race_active || g_transition || !render_extra_frame()) {
-            if (TICK_MS - (now - g_tick_start) > 2.0) Sleep(1);
+        if (!g_race_active || g_transition || g_speed > 1.0 || !render_extra_frame()) {
+            if (TICK_MS - (now - g_tick_start) > 2.0 * g_speed) Sleep(1);
         } else if (g_race_frames++, now_ms() - now < 1.0) {
             Sleep(1);   /* present didn't block (no vsync): don't spin the GPU */
         }

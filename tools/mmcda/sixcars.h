@@ -96,7 +96,7 @@ static void six_prepare(void)
     if (want > 4 && !G_I32(0x0054AEC4) && G_I32(0x00634C44) < 0x60 &&
         G_I32(0x00634C20) == 0 && G_I32(0x0043F36C) <= 1 && (n == 4 || (n > 4 && n == g_six_last))) {
         for (i = 0; i < 4; i++) if (SIX_CHAR(i) >= 0 && SIX_CHAR(i) < 12) used |= 1 << SIX_CHAR(i);
-        c = (int)(GetTickCount() % 12);
+        c = g_ta ? 0 : (int)(GetTickCount() % 12);   /* the same cars in every test */
         for (i = 4, k = 0; i < want && k < SIX_MAX - 4; k++) {
             int e = g_extra[k];
             if (e == EXTRA_NONE) continue;

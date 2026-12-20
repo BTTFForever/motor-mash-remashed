@@ -2,12 +2,16 @@
 (so it never takes the focus or the keyboard), muted sound, and key presses written to a file that
 MMCDA.dll reads (MMCDA_TESTKEYS). Used as a module, or:
 
-  python -I gametest.py <game folder> race <type> [seconds] [--shot out.bmp] [--env NAME=value ...]
+  python -I gametest.py <game folder> race <type>[,<type>...] [seconds] [--speed 10] [--jobs 4]
+                        [--shot out.bmp] [--env NAME=value ...] [--same]
 
 <type>: the front end's game type (0 Practice, 1 Single Race, 3 League, 4 Knockout, 5 Team Play).
-Set.ini is put back afterwards. Screenshots are the Vulkan renderer's own (vkshot.req).
+Each run has a folder of its own with copies of the settings, so several can run at once (--jobs) and the
+player's files are never touched; seconds are game time, run --speed times as fast. --same runs each type twice and compares where every car
+is at every step. Screenshots are the Vulkan renderer's own (vkshot.req).
 """
-import ctypes, ctypes.wintypes as W, os, shutil, sys, tempfile, time
+import _winapi, ctypes, ctypes.wintypes as W, mmap, os, shutil, struct, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True); u32 = ctypes.WinDLL("user32", use_last_error=True)
 u32.CreateDesktopW.restype = ctypes.c_void_p
@@ -25,19 +29,37 @@ class PROCINFO(ctypes.Structure):
     _fields_ = [("process", W.HANDLE), ("thread", W.HANDLE), ("pid", W.DWORD), ("tid", W.DWORD)]
 
 
+FILE_TYPES = (".exe", ".dll", ".ini", ".conf")
+
+
+def sandbox(game):
+    """a folder for one run: the game's data by junction, programs and settings as copies, so runs can't
+    touch the player's saves, settings and records, or each other's"""
+    box = tempfile.mkdtemp(prefix="mmtest-")
+    for n in os.listdir(game):
+        p = os.path.join(game, n)
+        if os.path.isdir(p): _winapi.CreateJunction(p, os.path.join(box, n))
+        elif n.lower().endswith(FILE_TYPES): shutil.copy2(p, box)
+    return box
+
+
+def remove_box(box):
+    for n in os.listdir(box):             # junctions first, and only the links: never what they point to
+        p = os.path.join(box, n)
+        if os.path.isdir(p): os.rmdir(p)
+    shutil.rmtree(box, ignore_errors=True)
+
+
 class Game:
-    def __init__(self, folder, exe="MotorMsh_dbg.exe", env=None, desktop="MotorMashTest"):
-        self.folder = folder
-        self.log = os.path.join(folder, "mmcda.log")
-        self.start = os.path.getsize(self.log) if os.path.exists(self.log) else 0
+    """speed: the game's clock runs this many times as fast (MMCDA_SPEED); several Games may run at once"""
+    def __init__(self, folder, exe="MotorMsh_dbg.exe", env=None, desktop="MotorMashTest", speed=1):
+        self.folder = folder = sandbox(os.path.abspath(folder))
+        self.log = os.path.join(folder, "mmcda.log"); self.start = 0
         self.crash = os.path.join(folder, "crash.txt")
-        self.crash0 = os.path.getsize(self.crash) if os.path.exists(self.crash) else 0
-        self.keys = os.path.join(folder, "testkeys-%d-%d.txt" % (os.getpid(), id(self) & 0xFFFF))
-        self.bak = os.path.join(tempfile.gettempdir(), "mmtest-Set-%d.ini" % os.getpid())
-        self.setini = os.path.join(folder, "Set.ini")
-        if os.path.exists(self.setini): shutil.copy2(self.setini, self.bak)
+        self.keys = os.path.join(folder, "testkeys.txt")
         e = dict(os.environ, MMCDA_LOG="1", MMCDA_NOINTRO="1", MMCDA_VRMODE="0", MMCDA_MUTE="1", MMCDA_WINDOWED="1",
-                 MMCDA_EXCLUSIVE="off", MMCDA_RENDER="vulkan", MMCDA_TESTKEYS=self.keys)
+                 MMCDA_EXCLUSIVE="off", MMCDA_RENDER="vulkan", MMCDA_TESTKEYS=self.keys, MMCDA_HOME=folder,
+                 MMCDA_MULTI="1", MMCDA_TESTMEM="1", MMCDA_SPEED=str(speed))
         e.pop("MMCDA_TRACK", None); e.update(env or {})
         block = ctypes.create_unicode_buffer("".join("%s=%s\0" % kv for kv in sorted(e.items())) + "\0")
         self.desk = u32.CreateDesktopW(desktop, None, None, 0, 0x10000000, None)
@@ -47,6 +69,29 @@ class Game:
         if not k32.CreateProcessW(None, cmd, None, None, False, 0x400, block, folder, ctypes.byref(si), ctypes.byref(pi)):
             raise OSError("could not start the game: %d" % ctypes.get_last_error())
         self.pid, self.h = pi.pid, pi.process
+        self.mem = mmap.mmap(-1, 16 + 4 * 40000, tagname="MMTEST-%d" % self.pid)
+
+    ended = 0
+
+    def ticks(self): return struct.unpack_from("<i", self.mem, 4)[0]          # steps since the start
+    def race_ticks(self): return struct.unpack_from("<i", self.mem, 8)[0]     # steps of this race
+
+    def hashes(self):
+        """a fingerprint of every car's place for each step of this race"""
+        return list(struct.unpack_from("<%dI" % min(self.ended or self.race_ticks(), 40000), self.mem, 16))
+
+    def wait(self, secs, race=False):
+        """game time: 30 steps a second, however fast it runs; False if the game goes away or hangs"""
+        f = self.race_ticks if race else self.ticks
+        end = f() + int(secs * 30.3); last = f(); t = time.time()
+        while True:
+            now = f()
+            if now < last: self.ended = last; return True          # the race ended first (wait for it: race=True)
+            if now >= end: return True
+            if now != last: last = now; t = time.time()
+            if not self.alive() or time.time() - t > 20: return False
+            time.sleep(0.005)
+        return True
 
     def alive(self): return k32.WaitForSingleObject(W.HANDLE(self.h), 0) == 0x102
 
@@ -61,14 +106,14 @@ class Game:
     def menu(self, wait=20):
         """past the title screen to the main menu"""
         t = time.time()
-        while self.read(0x5072F4) != 1 or self.read(0x5050D8) < 60:
-            if time.time() - t > wait: return False
-            time.sleep(0.05)
+        while time.time() - t < wait and self.alive():
+            if self.read(0x5072F4) == 1 and self.read(0x5050D8) >= 60: break
+            time.sleep(0.005)
         self.press("ENTER")
-        t = time.time()
-        while time.time() - t < 5:          # a transition page (23) comes between
-            time.sleep(0.3)
-            if self.read(0x5072F4) == 2 and self.read(0x5050D8) == 1: return True
+        while time.time() - t < wait and self.alive():
+            self.wait(0.5)
+            if self.read(0x5072F4) == 23: self.press("ENTER")         # which controller player 1 uses
+            if self.read(0x5072F4) == 2: return self.wait(0.5)
         return False
 
     def press(self, *names):
@@ -83,6 +128,7 @@ class Game:
 
     def shot(self, out):
         src = os.path.join(self.folder, "vkshot.bmp")
+        struct.pack_into("<i", self.mem, 12, 1); time.sleep(0.2)          # every picture drawn from here
         if os.path.exists(src): os.remove(src)
         open(os.path.join(self.folder, "vkshot.req"), "w").close()
         for _ in range(60):
@@ -92,32 +138,48 @@ class Game:
 
     def race(self, gtype, wait=75):
         """from start-up into a race of this game type; True once it runs"""
-        time.sleep(6)
         t = time.time()
+        if not self.menu(): return False
         while time.time() - t < wait and self.alive():
-            if "tile frames built" in self.newlog(): return True
-            self.write(0x43F36C, gtype); self.press("ENTER"); time.sleep(0.8)
+            if self.race_ticks() > 5: return True
+            self.write(0x43F36C, gtype); self.press("ENTER"); self.wait(0.8)
         return False
 
-    def crashed(self): return os.path.exists(self.crash) and os.path.getsize(self.crash) != self.crash0
+    def crashed(self): return os.path.exists(self.crash)
 
     def close(self):
         k32.TerminateProcess(W.HANDLE(self.h), 0); k32.WaitForSingleObject(W.HANDLE(self.h), 5000)
-        u32.CloseDesktop(ctypes.c_void_p(self.desk))
-        time.sleep(0.3)
-        if os.path.exists(self.bak): shutil.copy2(self.bak, self.setini); os.remove(self.bak)
-        if os.path.exists(self.keys): os.remove(self.keys)
+        u32.CloseDesktop(ctypes.c_void_p(self.desk)); self.mem.close()
+        time.sleep(0.3); remove_box(self.folder)
+
+
+def run(folder, gtype, secs, env, speed, shot=None):
+    g = Game(folder, env=env, speed=speed); t0 = time.time()
+    try:
+        ok = g.race(gtype); t = time.time()
+        ok = ok and g.wait(secs, race=True)
+        if shot and g.alive(): g.shot(shot)
+        h = g.hashes()
+        print("type %d %-22s" % (gtype, " ".join("%s=%s" % kv for kv in env.items())), "ok  " if ok else "FAIL", "| ended early" if g.ended else "| cars %d" % g.read(0x634C00),
+              "| %d race steps in %.0f s" % (len(h), time.time() - t), "| total %.0f s" % (time.time() - t0),
+              "| alive" if g.alive() else "| GONE", "| crash record" if g.crashed() else "", flush=True)
+        return ok, h
+    finally: g.close()
 
 
 if __name__ == "__main__":
-    a = sys.argv[1:]; env = {}; shot = None
+    a = sys.argv[1:]; env = {}; shot = None; speed, jobs = 10.0, 1
     while "--env" in a: i = a.index("--env"); kv = a[i + 1].split("=", 1); env[kv[0]] = kv[1]; del a[i:i + 2]
     if "--shot" in a: i = a.index("--shot"); shot = a[i + 1]; del a[i:i + 2]
-    g = Game(a[0], env=env)
-    try:
-        ok = g.race(int(a[2])); t = time.time()
-        while ok and g.alive() and time.time() - t < float(a[3] if len(a) > 3 else 20): time.sleep(0.5)
-        if shot and g.alive(): print("shot", g.shot(shot))
-        print("race", "started" if ok else "NOT REACHED", "| mode", g.read(0x634C20), "type", g.read(0x43F36C), "cars", g.read(0x634C00),
-              "|", "alive" if g.alive() else "GONE", "| crash record:", g.crashed())
-    finally: g.close()
+    if "--speed" in a: i = a.index("--speed"); speed = float(a[i + 1]); del a[i:i + 2]
+    if "--jobs" in a: i = a.index("--jobs"); jobs = int(a[i + 1]); del a[i:i + 2]
+    same = "--same" in a
+    if same: a.remove("--same")
+    types = [int(x) for x in a[2].split(",") for _ in range(1 + same)]; secs = float(a[3]) if len(a) > 3 else 60
+    with ThreadPoolExecutor(jobs) as ex:
+        r = list(ex.map(lambda t: run(a[0], t, secs, env, speed, shot), types))
+    for i in range(0, len(types) if same else 0, 2):
+        h, j = r[i][1], r[i + 1][1]; n = min(len(h), len(j))
+        d = next((k for k in range(n) if h[k] != j[k]), None)
+        print("type %d: two runs" % types[i], "the same for all %d steps" % n if d is None else "differ from step %d" % d)
+    sys.exit(0 if all(ok for ok, _ in r) else 1)

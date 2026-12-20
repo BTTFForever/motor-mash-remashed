@@ -182,7 +182,7 @@ static int vkp_make_swapchain(void)
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;   /* vsync; the game paces itself */
-    if (g_xr.wanted) {   /* VR: the headset paces the game (xrWaitFrame); the mirror must not wait too */
+    if (g_xr.wanted || g_speed > 1.0) {   /* a sped-up test, or VR: the headset paces the game (xrWaitFrame); the mirror must not wait too */
         VkPresentModeKHR pm[8];
         uint32_t np = 8, k;
         vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surf, &np, pm);

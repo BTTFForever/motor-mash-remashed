@@ -28,6 +28,8 @@
 #include "stb_vorbis.c"
 #pragma warning(pop)
 
+#include "testaid.h"   /* test clock; wraps GetTickCount and timeGetTime */
+
 #define FAKE_CD_ID 0xCDA0
 
 static CRITICAL_SECTION g_lock;
@@ -1226,7 +1228,7 @@ static int __cdecl present_hook(unsigned int f)
         }
         if (g_transition) ui_hide_cover();
         log_msg("race intro: holding the last frame %d ms", hold_ms);
-        if (hold_ms > 0) Sleep(hold_ms);
+        if (hold_ms > 0) Sleep((DWORD)(hold_ms / g_speed));
     }
     if (GetEnvironmentVariableA("MMCDA_INPUTLOG", NULL, 0)) {   /* debug: record keys/clicks in the game window */
         static BYTE down[256];
@@ -1659,6 +1661,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r)
             size_t n = strlen(g_home);
             if (g_home[n - 1] != '\\') { g_home[n] = '\\'; g_home[n + 1] = 0; }
         } else strcpy(g_home, g_dir);
+        testaid_init();
         AddVectoredExceptionHandler(1, crash_handler);
         install_hooks();
     }
