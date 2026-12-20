@@ -342,6 +342,8 @@ static void wm_filter_keys(BYTE *k);   /* winmode.h */
 /* Testing without the desktop's keyboard (MMCDA_TESTKEYS=<file>): tools/gametest.py runs the game on
    a desktop of its own and writes DirectInput scan codes ("1C 50 1C") into the file; each is held
    for one poll here, with three between, and the file is removed. */
+static BYTE g_testkeys[256];             /* what it set last, for our own screens */
+static int g_testkeys_on;
 static int testkeys_inject(BYTE *k)
 {
     static char file[MAX_PATH]; static int on = -1, n, at, step; static unsigned codes[64]; static DWORD last;
@@ -350,6 +352,7 @@ static int testkeys_inject(BYTE *k)
     /* DirectInput can't read the keyboard on that desktop and leaves the buffer as it was, so a key
        set here would stay down for good */
     memset(k, 0, 256);
+    g_testkeys_on = 1; memset(g_testkeys, 0, sizeof g_testkeys);
     if (at >= n && GetTickCount() - last > 50) {
         FILE *f = fopen(file, "r");
         last = GetTickCount(); n = at = step = 0;
@@ -360,7 +363,7 @@ static int testkeys_inject(BYTE *k)
         }
     }
     if (at >= n) return 0;
-    if (step < 1) k[codes[at] & 0xFF] = 0x80;
+    if (step < 1) k[codes[at] & 0xFF] = g_testkeys[codes[at] & 0xFF] = 0x80;
     if (++step >= 4) { step = 0; at++; }
     return 1;
 }
@@ -382,7 +385,7 @@ static PFN_VOIDINT g_raceload_orig;
 static void (*g_on_raceload)(void);   /* sixcars.h: add extra cars before the track loads */
 static int __cdecl raceload_hook(void)
 {
-    if (g_track_override >= 0) {
+    if (g_track_override >= 0 && !G_I32(0x0054AEC4)) {   /* not online: everybody loads the host's track */
         char t[16];
         track_name(g_track_override, t, sizeof t);
         log_msg("debug menu: loading %s instead of track %d", t, TRACK_INDEX);

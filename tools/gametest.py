@@ -52,18 +52,22 @@ def remove_box(box):
 
 class Game:
     """speed: the game's clock runs this many times as fast (MMCDA_SPEED); several Games may run at once"""
-    def __init__(self, folder, exe="MotorMsh_dbg.exe", env=None, desktop="MotorMashTest", speed=1):
+    def __init__(self, folder, exe="MotorMsh_dbg.exe", env=None, desktop="MotorMashTest", speed=1, ini=()):
         self.folder = folder = sandbox(os.path.abspath(folder))
+        if os.environ.get("MMTEST_DLL"): shutil.copy2(os.environ["MMTEST_DLL"], os.path.join(folder, "MMCDA.dll"))   # try a build without installing it
+        for sec, k, v in ini: k32.WritePrivateProfileStringW(sec, k, str(v), os.path.join(folder, "mmcda.ini"))
         self.log = os.path.join(folder, "mmcda.log"); self.start = 0
         self.crash = os.path.join(folder, "crash.txt")
         self.keys = os.path.join(folder, "testkeys.txt")
         e = dict(os.environ, MMCDA_LOG="1", MMCDA_NOINTRO="1", MMCDA_VRMODE="0", MMCDA_MUTE="1", MMCDA_WINDOWED="1",
                  MMCDA_EXCLUSIVE="off", MMCDA_RENDER="vulkan", MMCDA_TESTKEYS=self.keys, MMCDA_HOME=folder,
                  MMCDA_MULTI="1", MMCDA_TESTMEM="1", MMCDA_SPEED=str(speed))
+        if desktop == "Default": e["MMCDA_SHOWTEST"] = "1"            # on the user's own desktop, only when they ask to see it
         e.pop("MMCDA_TRACK", None); e.update(env or {})
         block = ctypes.create_unicode_buffer("".join("%s=%s\0" % kv for kv in sorted(e.items())) + "\0")
         self.desk = u32.CreateDesktopW(desktop, None, None, 0, 0x10000000, None)
         si = STARTUPINFO(); si.cb = ctypes.sizeof(si); si.desktop = "winsta0\\" + desktop
+        if desktop == "Default": si.flags = 1; si.show = 4            # shown, but without taking the keyboard
         pi = PROCINFO()
         cmd = ctypes.create_unicode_buffer('"%s"' % os.path.join(folder, exe))
         if not k32.CreateProcessW(None, cmd, None, None, False, 0x400, block, folder, ctypes.byref(si), ctypes.byref(pi)):

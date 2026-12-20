@@ -30,7 +30,8 @@ static volatile int *g_t_placed = (volatile int *)0x00485C08;
 
 #define SIX_MAX 6
 typedef void (__cdecl *PFN_VOID0)(void);
-static int g_six_cars = 4;        /* setting */
+static int g_six_cars = 4;        /* what this game can do: 6 once the tables are moved */
+static int g_six_want = 4;        /* setting */
 static int g_six_active;          /* this race has extra cars */
 static DWORD g_rib_slot[2];       /* rosette sprite for places 5 / 6 (0 = the game's) */
 static int g_rib_ready;
@@ -86,19 +87,31 @@ static void six_hud_spacing(int px)
 static int g_extra[2] = { EXTRA_RANDOM, EXTRA_RANDOM };
 static int g_six_last;            /* car count of the last race we expanded (restart) */
 
+/* online every machine must choose the same: the host's choice, sent with the start of the race (net.h) */
+static struct { int cars, extra[2], seed; } g_six_net = { 4 };
+
+static int six_modes(void)        /* game types with extra cars */
+{
+    static int all = -1;
+    char v[4];
+    if (all < 0) all = GetEnvironmentVariableA("MMCDA_SIXALL", v, sizeof v) != 0;   /* trying them out */
+    return (G_I32(0x00634C20) == 0 && G_I32(0x0043F36C) <= 1) || (all && G_I32(0x00634C20) != 2);
+}
+
 static void six_prepare(void)
 {
-    int n = SIX_COUNT, i, k, used = 0, c, want = 4;
+    int n = SIX_COUNT, i, k, used = 0, c, want = 4, online = G_I32(0x0054AEC4) != 0;
+    const int *extra = online ? g_six_net.extra : g_extra;
     g_six_active = 0;
     g_rib_ready = 0; g_rib_slot[0] = g_rib_slot[1] = 0;
-    for (k = 0; k < SIX_MAX - 4; k++) if (g_extra[k] != EXTRA_NONE) want++;
+    for (k = 0; k < SIX_MAX - 4; k++) if (extra[k] != EXTRA_NONE) want++;
     if (want > g_six_cars) want = g_six_cars;
-    if (want > 4 && !G_I32(0x0054AEC4) && G_I32(0x00634C44) < 0x60 &&
-        G_I32(0x00634C20) == 0 && G_I32(0x0043F36C) <= 1 && (n == 4 || (n > 4 && n == g_six_last))) {
+    if (want > (online ? g_six_net.cars : g_six_want)) want = online ? g_six_net.cars : g_six_want;
+    if (want > 4 && G_I32(0x00634C44) < 0x60 && six_modes() && (n == 4 || (n > 4 && n == g_six_last))) {
         for (i = 0; i < 4; i++) if (SIX_CHAR(i) >= 0 && SIX_CHAR(i) < 12) used |= 1 << SIX_CHAR(i);
-        c = g_ta ? 0 : (int)(GetTickCount() % 12);   /* the same cars in every test */
+        c = online ? g_six_net.seed % 12 : g_ta ? 0 : (int)(GetTickCount() % 12);   /* the same cars in every test */
         for (i = 4, k = 0; i < want && k < SIX_MAX - 4; k++) {
-            int e = g_extra[k];
+            int e = extra[k];
             if (e == EXTRA_NONE) continue;
             if (e < 0 || e >= 12 || (used & (1 << e))) {          /* random, or taken */
                 while (used & (1 << c)) c = (c + 1) % 12;
@@ -143,7 +156,7 @@ static void six_save_extras(void)
 
 static int six_slots_on(void)
 {
-    return g_six_cars > 4 && G_I32(0x0043F36C) <= 1 && G_I32(0x00505BD8) == 4 && !G_I32(0x0054AEC4);
+    return g_six_cars > 4 && g_six_want > 4 && G_I32(0x0043F36C) <= 1 && G_I32(0x00505BD8) == 4 && !G_I32(0x0054AEC4);
 }
 
 static int six_extra_sprite(int e)
@@ -597,9 +610,10 @@ static void install_sixcars(void)
     BYTE *p = g_rpool;
     DWORD old;
     snprintf(path, sizeof path, "%smmcda.ini", g_home);
-    g_six_cars = GetPrivateProfileIntA("race", "cars", SIX_MAX, path);   /* default on; cars=4 turns it off */
-    if (g_six_cars < 4 || g_six_cars > SIX_MAX) g_six_cars = 4;
-    if (g_six_cars == 4) { six_status("six: off ([race] cars=%d read from %s)", g_six_cars, path); return; }
+    /* the setting is only how many cars race: the changed code must be the same for everybody online */
+    g_six_want = GetPrivateProfileIntA("race", "cars", SIX_MAX, path);
+    if (g_six_want < 4 || g_six_want > SIX_MAX) g_six_want = 4;
+    g_six_cars = SIX_MAX;
 
     /* 1. verify every site, then move the tables */
     for (s = 0; s < RELOC_SITES; s++)
@@ -695,5 +709,5 @@ static void install_sixcars(void)
         ok += patch_jmp((BYTE *)0x411620, lb, 8, label_hook);
         six_install_ribbon_stub();
     }
-    six_status("six: up to %d cars in a single race (%d sites moved, %d/14 patches)", g_six_cars, RELOC_SITES, ok);
+    six_status("six: up to %d cars in a single race (%d sites moved, %d/14 patches)", g_six_want, RELOC_SITES, ok);
 }

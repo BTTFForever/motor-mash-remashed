@@ -232,6 +232,18 @@ camera can also be zoomed with **PageUp/PageDown** (**Home** resets it).
   finishing rosettes**.
 - League, Knockout, Beat The Clock and Team Play stay at 4 cars, as designed.
 
+### Online play (new, for the next release)
+The 1998 game's "Connect" option works again, without DirectPlay: choose it on the players page.
+- **Host a game**, or **join** one: games on your own network are listed by themselves, or type the host's address.
+- 2 to 4 PCs, in Single Race (with the host's six cars), Knockout and Team Play. Everyone may use their own renderer,
+  window, camera and sound; game speed and body lean are the host's.
+- Your buttons count a few steps later (chosen from the measured connection), so a normal connection doesn't make the
+  race stutter. If somebody drops out, the computer drives their car.
+- **Over the internet** the host needs UDP port 19980 open: *Open router port* asks the router to do it (off by default),
+  or forward it by hand. A virtual LAN such as Tailscale, ZeroTier or Radmin VPN works too.
+- Windows Firewall asks the first time: allow it on private networks. Everyone needs the same version of the port.
+- Players in a game can see each other's network address.
+
 ### Difficulty (game speed)
 Controller Setup → **Game speed**:
 - **Easy (20)**: 20 game ticks per second, about how fast the game ran on typical 1998 PCs

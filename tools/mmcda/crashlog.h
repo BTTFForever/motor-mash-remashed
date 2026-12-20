@@ -136,6 +136,27 @@ static LONG WINAPI crash_final(EXCEPTION_POINTERS *ep)
     return g_old_filter ? g_old_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* the process is ending: who asked for it (log only) */
+static void crash_goodbye(void)
+{
+    DWORD *sp = (DWORD *)_AddressOfReturnAddress();
+    MEMORY_BASIC_INFORMATION mi;
+    FILE *f;
+    char path[MAX_PATH];
+    int i, n, k = 0;
+    if (!GetEnvironmentVariableA("MMCDA_LOG", NULL, 0)) return;
+    snprintf(path, sizeof path, "%sexit.txt", g_home);
+    if (!VirtualQuery(sp, &mi, sizeof mi) || !(f = fopen(path, "w"))) return;
+    n = (int)(((BYTE *)mi.BaseAddress + mi.RegionSize - (BYTE *)sp) / 4);
+    fprintf(f, "thread %lu (the game's: %lu), the game's error code %d\n", GetCurrentThreadId(), g_main_thread, G_I32(0x00504FC8));
+    for (i = 0; i < n && k < 60; i++) {
+        MEMORY_BASIC_INFORMATION m2;
+        if (sp[i] > 0x10000 && VirtualQuery((void *)(INT_PTR)sp[i], &m2, sizeof m2) && m2.Type == MEM_IMAGE &&
+            (m2.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) { crash_where(f, sp[i]); fputc('\n', f); k++; }
+    }
+    fclose(f);
+}
+
 static void crashlog_init(void)
 {
     AddVectoredExceptionHandler(1, crash_handler);

@@ -1,6 +1,15 @@
 # Online play: how the 1998 game does it, and a plan for today (2026-12-20)
 
-Status: proposal. Nothing here is built yet.
+Status (2026-12-20): stages A (LAN) and B (direct address) are built: `tools/mmcda/net.h` (network, race), `netui.h`
+(screens), `tools/nettest.py` (tests). Room codes (C) are left for later: they need a server. Found on the way:
+
+- Knockout differed between renderers because its rules use each car's place on the screen. `rules.h` now works that out
+  the same way for everybody; Knockout and Team Play use the original shared camera only.
+- `[race] cars=4` left out the six-car code, which works out bumps slightly differently: now always installed, the setting
+  is only the number of cars. Online the host's cars, extra characters, speed and lean are used.
+- Six cars in Knockout and Team Play: the races run but never end. Points (0x420192) exist for 2, 3 or 4 cars only, teams
+  are two fixed pairs (0x634C7C..88), the Knockout order (0x4228BF) stops at 4 and the portraits don't fit.
+- Not tried yet: two different PCs, a real internet connection, a real router (UPnP).
 
 ## The original
 

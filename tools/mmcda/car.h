@@ -24,33 +24,49 @@ static PFN_DRIVE g_drive_orig;
 static float g_car_drop = 10.0f;
 
 static void rumble_drive(BYTE *car);   /* rumble.h */
-static int car_is_player1(BYTE *car)
+/* analog amounts for one player's car: the controller's, or online what that player's machine sent */
+struct car_analog { int steer_on, throttle_on; float steer, accel, brake; };
+static int net_local_slot(void);       /* net.h: the player at this machine (0 offline) */
+static int net_analog(int slot, struct car_analog *a);
+static int net_lean(void);
+static float g_turn_acc[4];
+static void car_turn_reset(void) { memset(g_turn_acc, 0, sizeof g_turn_acc); }
+static int car_slot(BYTE *car)         /* which player drives it, -1 = the computer */
 {
     int i = (int)(car - CAR_REC(0)) / 0x460;
-    if (i < 0 || i >= 8 || car != CAR_REC(i)) return 0;
-    return CAR_I(car, 1000) != 1 && CAR_SLOT(i) == 0;     /* not computer driven, player slot 0 */
+    if (i < 0 || i >= 8 || car != CAR_REC(i) || CAR_I(car, 1000) == 1) return -1;
+    return CAR_SLOT(i);
+}
+static int car_is_player1(BYTE *car)
+{
+    int s = car_slot(car);
+    return s >= 0 && s == net_local_slot();
 }
 
 static void __cdecl drive_hook(unsigned in, unsigned p2, BYTE *car)
 {
-    static float turn_acc;
-    int saved_turn = CAR_I(car, 0x2E0), saved_power = CAR_I(car, 0x3D4), scaled = 0;
-    if (car_is_player1(car)) {
-        if (g_an_steer_on && (in & 0xA000) && g_an_steer != 0.0f) {   /* from the stick, not keys */
+    struct car_analog an;
+    int slot = car_slot(car), saved_turn = CAR_I(car, 0x2E0), saved_power = CAR_I(car, 0x3D4), scaled = 0;
+    if (slot >= 0 && slot < 4 && !net_analog(slot, &an)) {
+        an.steer_on = an.throttle_on = 0;
+        if (slot == 0) { an.steer_on = g_an_steer_on; an.throttle_on = g_an_throttle_on; an.steer = g_an_steer; an.accel = g_an_accel; an.brake = g_an_brake; }
+    }
+    if (slot >= 0 && slot < 4) {
+        if (an.steer_on && (in & 0xA000) && an.steer != 0.0f) {   /* from the stick, not keys */
             /* heading changes by +0x2e0 per tick at full lock; carry the fraction over */
-            float want = saved_turn * min(1.0f, fabsf(g_an_steer)) + turn_acc;
+            float want = saved_turn * min(1.0f, fabsf(an.steer)) + g_turn_acc[slot];
             int t = (int)want;
-            turn_acc = want - t;
+            g_turn_acc[slot] = want - t;
             CAR_I(car, 0x2E0) = t;
             scaled = 1;
-        } else turn_acc = 0;
-        if (g_an_throttle_on && (in & 0xC0)) {
+        } else g_turn_acc[slot] = 0;
+        if (an.throttle_on && (in & 0xC0)) {
             /* the car loses +0x3d8 (drag) every tick, so power below that never moves it.
                Throttle: the trigger sets a target speed (fraction of top speed +0x3d0);
                below it the power above drag is scaled (never less than 35%), at or above
                it the push only matches drag. Brake/reverse: power above drag scaled. */
             int accel = (in & 0x40) != 0;
-            float a = min(1.0f, accel ? g_an_accel : g_an_brake);
+            float a = min(1.0f, accel ? an.accel : an.brake);
             if (a > 0.0f) {                                           /* from a trigger, not keys */
                 int drag = CAR_I(car, 0x3D8), speed = CAR_I(car, 0x3C0), vmax = CAR_I(car, 0x3D0);
                 int extra = saved_power > drag ? saved_power - drag : 0;
@@ -66,8 +82,8 @@ static void __cdecl drive_hook(unsigned in, unsigned p2, BYTE *car)
     g_drive_orig(in, p2, car);
     if (car_is_player1(car)) rumble_drive(car);
     if (scaled) { CAR_I(car, 0x2E0) = saved_turn; CAR_I(car, 0x3D4) = saved_power; }
-    if (g_car_lean != 100 && CAR_I(car, 0x5C) == 2)             /* leaning on flat ground */
-        CAR_I(car, 0x39C) = CAR_I(car, 0x39C) * g_car_lean / 100;
+    if (net_lean() != 100 && CAR_I(car, 0x5C) == 2)             /* leaning on flat ground */
+        CAR_I(car, 0x39C) = CAR_I(car, 0x39C) * net_lean() / 100;
 }
 
 /* Car models have their origin (the pivot the game turns and places them around) a few

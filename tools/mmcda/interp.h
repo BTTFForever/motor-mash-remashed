@@ -34,7 +34,9 @@ static volatile int g_game_speed = 2;              /* 1 easy (20 ticks/s), 2 med
 static const int k_speed_ticks[4] = { 30, 20, 25, 30 };
 static volatile int g_unlock_all;                  /* car.h: every track selectable ([race] tracks=all) */
 #define TICK_BASE  33.0
-#define TICK_MS    ((g_race_active && g_game_speed >= 1 && g_game_speed < 3) ? TICK_BASE * 30.0 / k_speed_ticks[g_game_speed] : TICK_BASE)
+static int net_speed(void);   /* net.h: the host's speed online, else g_game_speed */
+static int net_hold(void);    /* net.h: the next step waits for the other players */
+#define TICK_MS    ((g_race_active && net_speed() >= 1 && net_speed() < 3) ? TICK_BASE * 30.0 / k_speed_ticks[net_speed()] : TICK_BASE)
 #define MAX_TRACK  4096
 
 typedef float MAT4[4][4];
@@ -119,11 +121,25 @@ static void interp_reset(void)
     g_ntrk = 0; g_ndirty = 0; g_race_active = 0; g_race_seen = 0; g_have_origin = 0;
 }
 
-static HRESULT WINAPI h_addtransform(void *f, int ty, MAT4 m) { mark_dirty(f); return g_fr_addtransform(f, ty, m); }
-static HRESULT WINAPI h_addtranslation(void *f, int ty, float x, float y, float z) { mark_dirty(f); return g_fr_addtranslation(f, ty, x, y, z); }
-static HRESULT WINAPI h_addscale(void *f, int ty, float x, float y, float z) { mark_dirty(f); return g_fr_addscale(f, ty, x, y, z); }
+/* Numbers that are not numbers: Direct3D then refuses every picture, and after three in a row the game
+   quits without a word (the Vulkan renderer only loses that object). Leave the object as it was. */
+static int bad_numbers(const float *v, int n, const char *op, void *ra)
+{
+    static int logged;
+    int i;
+    for (i = 0; i < n; i++) if ((*(const DWORD *)&v[i] & 0x7F800000) == 0x7F800000 || fabsf(v[i]) > 1e18f) break;
+    if (i == n) return 0;
+    if (logged++ < 12) log_msg("interp: %s with bad numbers (%g %g %g) from %p, left out", op, v[0], v[1], v[2], ra);
+    return 1;
+}
+static HRESULT WINAPI h_addtransform(void *f, int ty, MAT4 m) { if (bad_numbers(&m[0][0], 16, "AddTransform", _ReturnAddress())) return 0; mark_dirty(f); return g_fr_addtransform(f, ty, m); }
+static HRESULT WINAPI h_addtranslation(void *f, int ty, float x, float y, float z) { float v[3]; v[0] = x; v[1] = y; v[2] = z; if (bad_numbers(v, 3, "AddTranslation", _ReturnAddress())) return 0; mark_dirty(f); return g_fr_addtranslation(f, ty, x, y, z); }
+static HRESULT WINAPI h_addscale(void *f, int ty, float x, float y, float z) { float v[3]; v[0] = x; v[1] = y; v[2] = z; if (bad_numbers(v, 3, "AddScale", _ReturnAddress())) return 0; mark_dirty(f); return g_fr_addscale(f, ty, x, y, z); }
 static HRESULT WINAPI h_setposition(void *f, int ref, float x, float y, float z)
 {
+    float v[3];
+    v[0] = x; v[1] = y; v[2] = z;
+    if (bad_numbers(v, 3, "SetPosition", _ReturnAddress())) return 0;
     mark_dirty(f);
     if (!g_internal && !g_in_extra && g_interp_on &&
         ((void *)ref == *(void **)0x0054AF08 || ((void *)ref == WORLD_FRAME && ref))) {
@@ -134,7 +150,7 @@ static HRESULT WINAPI h_setposition(void *f, int ref, float x, float y, float z)
 }
 static HRESULT WINAPI h_addrotation(void *f, int ty, float x, float y, float z, float t) { mark_dirty(f); return g_fr_addrotation(f, ty, x, y, z, t); }
 static HRESULT WINAPI h_setorientation(void *f, void *ref, float dx, float dy, float dz, float ux, float uy, float uz)
-{ mark_dirty(f); return g_fr_setorientation(f, ref, dx, dy, dz, ux, uy, uz); }
+{ float v[6]; v[0] = dx; v[1] = dy; v[2] = dz; v[3] = ux; v[4] = uy; v[5] = uz; if (bad_numbers(v, 6, "SetOrientation", _ReturnAddress())) return 0; mark_dirty(f); return g_fr_setorientation(f, ref, dx, dy, dz, ux, uy, uz); }
 
 static void lerp_mat(MAT4 out, MAT4 a, MAT4 b, float t)
 {
@@ -183,6 +199,26 @@ static void interp_diag_walk(vframe *f, int depth, int *moved, int *untracked)
 
 /* viewport->Render(scene): capture after a logic tick, blend, render, restore */
 static void vr_capture(void);                            /* vrexport.h */
+static void mem_report(void)   /* what fills the address space: allocations over 8 MB, and how many of each size */
+{
+    MEMORY_BASIC_INFORMATION m;
+    BYTE *a = NULL, *ab = NULL;
+    SIZE_T tot = 0, hist[40];
+    int i, n[40];
+    memset(n, 0, sizeof n); memset(hist, 0, sizeof hist);
+    while (VirtualQuery(a, &m, sizeof m) == sizeof m) {
+        if (m.State != MEM_FREE) {
+            if (m.AllocationBase != ab) {
+                if (ab && tot >= 1 << 16) { for (i = 0; (tot >> i) > 1; i++); n[i]++; hist[i] += tot; if (tot >= 8 << 20) log_msg("mem: %p %lu KB", ab, (DWORD)(tot >> 10)); }
+                ab = (BYTE *)m.AllocationBase; tot = 0;
+            }
+            tot += m.RegionSize;
+        }
+        if ((DWORD_PTR)a + m.RegionSize < (DWORD_PTR)a || (DWORD_PTR)m.BaseAddress + m.RegionSize >= 0x7FFF0000) break;
+        a = (BYTE *)m.BaseAddress + m.RegionSize;
+    }
+    for (i = 0; i < 40; i++) if (n[i]) log_msg("mem: %d of 2^%d: %lu MB", n[i], i, (DWORD)(hist[i] >> 20));
+}
 static void (*g_census_frame)(void);                     /* census.h, game thread */
 static HRESULT WINAPI h_vp_render(void *vp, void *scene)
 {
@@ -290,6 +326,15 @@ static HRESULT WINAPI h_vp_render(void *vp, void *scene)
     overview_end(vp);
     for (i = 0; i < n; i++) g_fr_addtransform(list[i]->f, 0, list[i]->cur);
     g_internal = 0;
+    {   /* Direct3D Retained Mode now and then fails to draw with D3DRMERR_BADALLOC for a few pictures; the
+           game quits without a word after three. Let it go on, unless it lasts. */
+        static int bad, total;
+        if (hr == (HRESULT)0x8876030F && ++bad < 300) {
+            if (bad == 1) { MEMORYSTATUS ms; GlobalMemoryStatus(&ms); log_msg("interp: not drawn, out of memory (address space free %lu MB)", (DWORD)(ms.dwAvailVirtual >> 20)); mem_report(); }
+            hr = 0; total++;
+        } else if (!hr && bad) { log_msg("interp: %d pictures not drawn (out of memory), then fine; %d in all", bad, total); bad = 0; }
+        else if (hr) log_msg("interp: the scene was not drawn (%08lX)", hr);
+    }
     return hr;
 }
 
@@ -339,6 +384,7 @@ static int __cdecl limiter_hook(void)
         static double last;
         double t = TICK_MS;
         if (t > TICK_BASE + 1) { while (now_ms() - last < t - TICK_BASE) Sleep(1); }
+        while (net_hold()) Sleep(1);
         last = now_ms();
         return g_limiter_orig();
     }
@@ -377,6 +423,8 @@ static int __cdecl limiter_hook(void)
         }
         /* the tick's own frame presents on the next vsync: wait to just before it */
         while (now_ms() - g_tick_start < g_lock_n * g_present_dt - 1.5) Sleep(0);
+        g_alpha_fixed = 1.0f;
+        while (net_hold()) if (!render_extra_frame()) Sleep(1);
         g_alpha_fixed = 0.0f;                    /* the tick's own frame */
         g_tick_start = now_ms();
         g_tick++;
@@ -393,6 +441,17 @@ static int __cdecl limiter_hook(void)
         } else if (g_race_frames++, now_ms() - now < 1.0) {
             Sleep(1);   /* present didn't block (no vsync): don't spin the GPU */
         }
+    }
+    {   /* online: keep the picture alive while another player's buttons are on their way, and start the
+           next step's time from here, so that the machine that is ahead falls back into line */
+        int held = 0;
+        g_alpha_fixed = 1.0f;
+        while (net_hold()) {
+            held = 1;
+            if (!g_race_active || g_transition || g_speed > 1.0 || !render_extra_frame()) Sleep(1);
+        }
+        g_alpha_fixed = -1.0f;
+        if (held) { now = now_ms() + 2.0; g_tick_start = now - TICK_MS; }
     }
     g_tick_start = (now - g_tick_start > TICK_MS * 3) ? now : g_tick_start + TICK_MS;
     g_tick++;

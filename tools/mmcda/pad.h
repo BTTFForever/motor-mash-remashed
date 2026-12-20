@@ -551,6 +551,7 @@ static DWORD WINAPI pad_thread(LPVOID p)
 
 /* ---- gamepad -> game keys (keyboard-poll hook, once per game loop) ------------------ */
 static volatile int g_pad_setup_open;
+static volatile int g_net_ui_open;   /* netui.h: the Online screen owns the input as well */
 static volatile int g_pad_esc_pulse;
 static int g_cal_inpage;                 /* opened from the Calibrate page, which stays up underneath */
 static int g_cal_leave;                  /* closing: leave the Calibrate page when no key is held */
@@ -568,7 +569,7 @@ static int pad_inject(void)
         *(volatile int *)0x0054A1C8 = 1;
         log_msg("pad: offering the SDL controller as the game's Joystick 1");
     }
-    if (g_pad_setup_open) { memset(k, 0, 256); return 1; }      /* setup screen owns the input */
+    if (g_pad_setup_open || g_net_ui_open) { memset(k, 0, 256); return 1; }      /* setup screen owns the input */
     if (g_cal_leave) {
         /* the key that closed the setup screen must not reach the options page as well */
         int i, held = g_pad.button[0] || g_pad.button[1] || g_pad.button[6];
@@ -633,6 +634,10 @@ static void ui_read(struct uiin *in)
     in->right = g_pad.button[14] || lx > 0.6f || (kb && (GetAsyncKeyState(VK_RIGHT) & 0x8000));
     in->ok    = g_pad.button[0] || (kb && (GetAsyncKeyState(VK_RETURN) & 0x8000));
     in->back  = g_pad.button[1] || g_pad.button[6] || (kb && (GetAsyncKeyState(VK_ESCAPE) & 0x8000));
+    if (g_testkeys_on) {   /* tools/gametest.py */
+        in->up |= g_testkeys[0xC8]; in->down |= g_testkeys[0xD0]; in->left |= g_testkeys[0xCB]; in->right |= g_testkeys[0xCD];
+        in->ok |= g_testkeys[0x1C]; in->back |= g_testkeys[0x01];
+    }
 }
 
 /* the first source that is newly active (for binding); 0 if none */
@@ -1008,7 +1013,7 @@ static unsigned pad_joybits(void)
 static unsigned __cdecl joyread_hook(int n)
 {
     if (g_pad.active >= 0) {
-        if (g_pad_setup_open) return 0;
+        if (g_pad_setup_open || g_net_ui_open) return 0;
         if (n == 0 && g_race_active) g_joy_race_poll = GetTickCount();
         return n == 0 ? pad_joybits() : 0;      /* joystick 1 = the SDL controller */
     }
@@ -1024,6 +1029,11 @@ static void install_pad(void)
     char v[8];
     pad_load_settings();
     if (GetEnvironmentVariableA("MMCDA_NOPAD", v, sizeof v)) return;
+    /* test copies (tools/gametest.py) leave the player's controllers alone: no rumble, lights or speaker */
+    if (GetEnvironmentVariableA("MMCDA_TESTMEM", v, sizeof v) && !GetEnvironmentVariableA("MMCDA_TESTPAD", v, sizeof v)) {
+        g_sc_speaker = 0;
+        log_msg("pad: test copy, controllers left alone");
+    } else
     CreateThread(NULL, 0, pad_thread, NULL, 0, NULL);
     {
         static const BYTE jr_expect[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x50 };

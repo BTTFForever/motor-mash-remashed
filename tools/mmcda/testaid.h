@@ -51,19 +51,25 @@ static int testaid_skip_draw(void)
     return ++n % every != 0;
 }
 
-/* once per step, from the limiter */
-static void testaid_tick(int racing)
+/* where every car is, as one number: two machines in the same race have the same (also used online, net.h) */
+static DWORD testaid_hash(void)
 {
     int i, k;
     DWORD h = 2166136261u;
     static const int at[] = { 0x338, 0x368, 0x384, 0x388, 0x38C, 0x3C0 };   /* car, heading, place, speed */
+    for (i = 0; i < *(int *)0x00634C00 && i < 6; i++)
+        for (k = 0; k < (int)(sizeof at / sizeof at[0]); k++)
+            h = (h ^ *(DWORD *)(INT_PTR)(0x00632DA0 + i * 0x460 + at[k])) * 16777619u;
+    return h;
+}
+
+/* once per step, from the limiter */
+static void testaid_tick(int racing)
+{
     if (g_crashtest && !--g_crashtest) *(volatile int *)8 = 1;
     if (!g_ta) return;
     if (racing) {
-        for (i = 0; i < *(int *)0x00634C00 && i < 6; i++)
-            for (k = 0; k < (int)(sizeof at / sizeof at[0]); k++)
-                h = (h ^ *(DWORD *)(INT_PTR)(0x00632DA0 + i * 0x460 + at[k])) * 16777619u;
-        if (g_ta->race < TA_MAX) g_ta->hash[g_ta->race] = h;
+        if (g_ta->race < TA_MAX) g_ta->hash[g_ta->race] = testaid_hash();
         g_ta->race++;
     } else g_ta->race = 0;
     g_ta->ticks++;

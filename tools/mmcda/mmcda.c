@@ -541,6 +541,7 @@ static HRESULT hud_piece(PFN_BLT blt, void *dst, const RECT *dr, void *src, cons
 }
 
 static void debugmenu_overlay(void *backbuf);   /* debugmenu.h */
+static void net_race_overlay(void *backbuf);    /* netui.h */
 static HRESULT WINAPI hud_blt_inner(void *dst, RECT *dr, void *src, RECT *sr, DWORD fl, void *fx);
 
 /* HUD overlay -> back buffer, then the debug menu on top (races only) */
@@ -551,6 +552,7 @@ static HRESULT WINAPI hud_blt_hook(void *dst, RECT *dr, void *src, RECT *sr, DWO
     vr_hud_capture(src, sr);
     hr = hud_blt_inner(dst, dr, src, sr, fl, fx);
     debugmenu_overlay(dst);
+    net_race_overlay(dst);
     return hr;
 }
 
@@ -1211,10 +1213,13 @@ typedef int (__cdecl *PFN_PRESENT)(unsigned int);
 static PFN_PRESENT g_present_orig;
 static void vr_screen_capture(void);   /* vrexport.h */
 static void pad_setup_frame(void);     /* pad.h */
+static void net_ui_frame(void);        /* netui.h */
+static void net_test_start(void);
 static void pacediag(double t_in, double t_out);   /* after interp.h */
 static int __cdecl present_hook(unsigned int f)
 {
     pad_setup_frame();
+    net_ui_frame(); net_test_start();
     render_menu_poll();
     vr_screen_capture();
     /* The game normally copies only the regions D3DRM drew this frame (its dirty-rect
@@ -1517,6 +1522,9 @@ static void pacediag(double t_in, double t_out)
 #include "winmode.h"
 #include "cams.h"
 #include "census.h"
+#include "net.h"     /* online play */
+#include "netui.h"
+#include "mute.h"    /* silent test runs */
 static void interp_note_race(void) { g_race_seen = 1; }
 static void interp_on_viewport(void *vp) { install_interp_vtables(vp); }
 static void interp_on_teardown(void) { tiles_release(); interp_reset(); vr_on_teardown(); }
@@ -1555,6 +1563,7 @@ static int skip_feature(const char *name)
 
 static void install_hooks(void)
 {
+    install_mute();
     install_texcb_hook();
     install_pak_hook();
     static const BYTE mode_expect[8] = { 0x55, 0x8B, 0xEC, 0x8B, 0x55, 0x10, 0x8B, 0x45 };
@@ -1585,6 +1594,7 @@ static void install_hooks(void)
     MAYBE("rumble", install_rumble());
     MAYBE("sndfix", install_sndfix());
     MAYBE("intro", install_intro());
+    MAYBE("net", install_net());
     install_census();   /* last: wraps vtables the hooks above may also patch */
 }
 
@@ -1626,6 +1636,6 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r)
         g_start_ms = now_ms_qpc(); g_main_thread = GetCurrentThreadId();
         crashlog_init();
         install_hooks();
-    }
+    } else if (reason == DLL_PROCESS_DETACH && r) crash_goodbye();
     return TRUE;
 }
