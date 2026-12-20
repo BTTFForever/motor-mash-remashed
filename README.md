@@ -210,6 +210,9 @@ Press **Select** on the controller or **F7** to cycle through:
 - **Top-down:** straight down over the car. The right stick zooms.
 - **TV:** fixed trackside cameras that track and zoom as you pass, cutting from one to the next.
 
+Knockout and Team Play always use the original camera that everybody shares: they knock a car out when it leaves
+that picture, so the other views would make no sense there. Your own choice comes back in the next race.
+
 Each world gets its own sky colour, and the cameras never dip below the ground. The original
 camera can also be zoomed with **PageUp/PageDown** (**Home** resets it).
 

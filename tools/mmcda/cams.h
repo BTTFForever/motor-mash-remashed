@@ -250,7 +250,7 @@ static void views_input(void)
     }
     int sel = g_pad.active >= 0 && g_pad.button[4];
     int f7 = GetForegroundWindow() == *(HWND *)0x006172A8 && (GetAsyncKeyState(VK_F7) & 0x8000);
-    if ((sel && !sel_was) || (f7 && !f7_was)) {
+    if (((sel && !sel_was) || (f7 && !f7_was)) && !shared_camera()) {
         g_view = (g_view + 1) % VIEW_COUNT;
         g_cv.init = 0; g_cv.tv_ok = 0;
         log_msg("camera view: %s", k_view_names[g_view]);

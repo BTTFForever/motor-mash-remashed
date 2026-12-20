@@ -324,6 +324,7 @@ static int render_extra_frame(void)
 
 /* 0x406b70: the 33 ms frame limiter. Fill the wait with interpolated frames. */
 static PFN_VOIDINT g_limiter_orig;
+static void rules_tick(void);   /* rules.h */
 static int __cdecl limiter_hook(void)
 {
     double now;
@@ -332,6 +333,7 @@ static int __cdecl limiter_hook(void)
     g_race_active = g_race_seen;
     g_race_seen = 0;
     testaid_tick(g_race_active);
+    rules_tick();
     if (!g_interp_on) {
         /* no smoothing: still honour a slower game speed by waiting out the longer tick */
         static double last;

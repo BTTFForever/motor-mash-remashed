@@ -1502,6 +1502,7 @@ static void pacediag(double t_in, double t_out)
     last_out = t_out;
 }
 #include "tiles.h"
+#include "rules.h"
 #include "debugmenu.h"
 #include "vrexport.h"
 #include "steamhap.h"
@@ -1580,6 +1581,7 @@ static void install_hooks(void)
     MAYBE("pad", install_pad());
     MAYBE("car", install_car());
     MAYBE("sound", install_sound());
+    MAYBE("rules", install_rules());
     MAYBE("rumble", install_rumble());
     MAYBE("sndfix", install_sndfix());
     MAYBE("intro", install_intro());
