@@ -67,3 +67,10 @@ __pycache__/
 /tools/launcher/motormash.ico
 /tools/gh/
 /tools/mmcda/third_party/SDL3/SDL3-3.4.20/
+
+# Microsoft compiler used to check the rebuilt code (not ours to share)
+/*.7z
+/msvbvm50.exe
+/tools/vc5/
+# rebuilt game code: private, has its own local repository
+/source/
