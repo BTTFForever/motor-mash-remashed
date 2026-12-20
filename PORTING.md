@@ -420,6 +420,15 @@ Found by comparing the patched game's functions with their unpatched meaning, on
   long before a car skids.
 - These change races, so the version must differ from 1.4.1 for online play.
 
+## League fixes after 1.4.1 (2026-12-21)
+Mistakes of the original game, all in `rules.h`, for both renderers. Test: `python tools/playofftest.py [dll] [renderer]`.
+- **Play-off for the last place:** cars level at the end of a season race one lap for it, but only the one at the top worked. At the
+  bottom 0x40BC00 compared with a number from another table, 0x409110 put the wrong cars on the grid (none, with two level), and
+  0x40BF20 ignored the result. Now the right cars race and the loser loses a point, as the winner at the top gains one.
+- **Three divisions** (0x40B3C0): moving characters between divisions mixed up car and character numbers, so most seasons
+  after the first few had wrong lists: the same rival twice, or the player's own character replaced. `divisions_repair` puts the lists right
+  after each season, also those of an older saved game.
+
 ## Unknowns / not yet verified
 - 2026-11-21: the game is **playable on Win11**, including races, with fixes 1–3 above (user-confirmed).
 - ~~The `Ocean2.avi` codec and the playback path haven't been traced.~~ Traced 2026-11-26: Cinepak
