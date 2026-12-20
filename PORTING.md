@@ -401,6 +401,18 @@ All optional in Controller Setup (`[pad] rumble, menu_haptics, light_bar, trigge
   28 px apart in a 320x200 race with the original renderer.
 - **SDL 3.4.22** in place of 3.4.20.
 
+## Six-car fixes after 1.4.1 (2026-12-20)
+Found by comparing the patched game's functions with their unpatched meaning, one by one.
+- **Cars pushing cars** (0x423120): two of the relocated sites were not a table at all. `[0x54A240 + i]` is the second half of the
+  car corners at 0x54A248 with `i` already 8 further, but 0x54A240 looks like the "alive" table. The second half of the test
+  worked with old corners, with any number of cars. `NOT_TABLES` in `gen_relocs.py` lists such false matches.
+- **Flames and shrink rays of cars 5 and 6** (0x634DA0, two of 0x28 bytes a car): there was no room for them. They never flew, and they
+  overwrote the data of the start lights (0x634F20). The table is now moved and has 12 entries; the ends of both loops and
+  the clearing at the race start are patched in `sixcars.h`.
+- **Trails of cars 5 and 6**: last skid mark, boost smoke and flame picture (which ran into the pause menu's line) have room too.
+- **Driving lines** (0x421000): the lines of cars 5 and 6 were planned again whenever car 4 came back on the track, not only at the start.
+- These change races, so the version must differ from 1.4.1 for online play.
+
 ## Unknowns / not yet verified
 - 2026-11-21: the game is **playable on Win11**, including races, with fixes 1–3 above (user-confirmed).
 - ~~The `Ocean2.avi` codec and the playback path haven't been traced.~~ Traced 2026-11-26: Cinepak

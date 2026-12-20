@@ -33,6 +33,10 @@ TABLES = [
     ('laphun',    0x634D74, 4, 4, 6),
     ('rank',      0x456E18, 4, 4, 6),
     ('menu',      0x451FE0, 0x38, 11, 13),   # front-end item table: x,y,nav[4],on,sprite,cx,cy,state..
+    ('bullet',    0x634DA0, 0x28, 8, 12),    # flames and shrink rays, two a car; the start lights' data follows
+    ('skidx',     0x6325F0, 4, 4, 6),        # last skid mark
+    ('flamex',    0x634CB0, 4, 4, 6),        # last boost smoke
+    ('flamepic',  0x6348E0, 4, 4, 6),        # the pause menu's line follows
 ]
 # --fe: the front-end 3D object state table, moved for custom tracks (track balls 9-16)
 # whether or not six cars are on, so it gets its own header (tools/mmcda/fe_relocs.h)
@@ -44,7 +48,13 @@ EXTRA = [
     (0x004095C5, 0x456E28),   # race start: rank[i] = i for i < 4
     (0x00408421, 0x452268),   # main menu: copy home position to current, rows 0-10
     (0x0040E354, 0x45226C),   # rows 8-10
+    (0x00428A08, 0x634EF4),   # bullets: every step (sixcars.h adds the two extra cars)
+    (0x00428A50, 0x634EEC),
 ]
+# not a table: car against car (0x423120) keeps car corners at 0x54A248 and writes them as
+# [0x54A240 + i] with i already 8 further
+# drawing the shots (0x631A80, 40 of 0x48) ends its loop at a field past the last one
+NOT_TABLES = [(0x00423120, 0x004238F0, 'alive'), (0x004043AF, 0x004043B5, 'skidx')]
 TEXT_VA, TEXT_RAW, TEXT_END = 0x401000, 0x400, 0x401000 + 242172
 DATA_VA, DATA_RAW, DATA_RAWEND = 0x43F000, 250368, 0x43F000 + 150528
 
@@ -80,6 +90,8 @@ def main():
         for o in range(0, len(raw) - 3):
             v = struct.unpack_from('<I', raw, o)[0]
             i = which(v)
+            if i is not None and any(f <= a < e and TABLES[i][0] == n for f, e, n in NOT_TABLES):
+                continue
             if i is not None:
                 sites.append((a + o, v, i, t))
             else:

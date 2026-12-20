@@ -312,6 +312,7 @@ static void six_menu_setup(void)
 
 /* ---- race init 0x420700 ---- */
 static PFN_VOID0 g_raceinit_orig;
+static int g_six_init;            /* in the race init */
 static void __cdecl raceinit_hook(void)
 {
     int i, t;
@@ -323,7 +324,9 @@ static void __cdecl raceinit_hook(void)
                 t != RT_BODYFRAME && t != RT_SHADFRAME)
                 for (i = 4; i < SIX_MAX; i++) RT_I(t, i) = 0;
     }
+    g_six_init = 1;
     g_raceinit_orig();
+    g_six_init = 0;
     if (g_six_active) {
         for (i = 4; i < SIX_COUNT; i++) *(int *)(g_rnew[RT_HUD] + i * 0x30 + 0xC) = SIX_CHAR(i);
         /* Atlantis (world 2): the game slows CPU cars 1-3 (top speed -100) */
@@ -333,14 +336,15 @@ static void __cdecl raceinit_hook(void)
     }
 }
 
-/* 0x421000(car): racing-line lookahead, called for the 4 records explicitly */
+/* 0x421000(car): racing-line lookahead. The race init calls it for the 4 records explicitly; it is also called
+   whenever a car comes back on the track, and then only for that car */
 typedef void (__cdecl *PFN_CAR)(BYTE *);
 static PFN_CAR g_path_orig;
 static void __cdecl path_hook(BYTE *car)
 {
     int i;
     g_path_orig(car);
-    if (g_six_active && car == SIX_CAR(3))
+    if (g_six_active && g_six_init && car == SIX_CAR(3))
         for (i = 4; i < SIX_COUNT; i++) g_path_orig(SIX_CAR(i));
 }
 
@@ -630,7 +634,9 @@ static void install_sixcars(void)
     for (s = 0; s < RELOC_SITES; s++) {
         int i = g_rsite[s].tab;
         *(DWORD *)g_rsite[s].at = (DWORD)g_rnew[i] + (g_rsite[s].old - g_rtab[i].base);
+        if (g_rsite[s].old == 0x634EF4 || g_rsite[s].old == 0x634EEC) *(DWORD *)g_rsite[s].at += 4 * 0x28;   /* ends of the loops over all bullets */
     }
+    if (*(BYTE *)0x42082C == 0xB9 && *(DWORD *)0x42082D == 0x50) *(DWORD *)0x42082D = 0x78;                  /* race start: clear all twelve */
     six_menu_setup();
     VirtualProtect((BYTE *)0x401000, 0x3B200, old, &old);
     g_t_bodyframe = (void **)g_rnew[RT_BODYFRAME];
