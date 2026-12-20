@@ -282,10 +282,10 @@ static void darken(struct lockinfo *lk, int x0, int y0, int x1, int y1)
 
 static int g_txt_scale;
 static struct lockinfo *g_txt_lock;
-static void buf_text(int x, int y, const char *s)   /* x, y in 320x240 menu units */
+static void buf_text_pass(int x, int y, const char *s, int shadow)
 {
     struct lockinfo *lk = g_txt_lock;
-    int S = g_txt_scale, ox = x * S, oy = y * S;
+    int S = g_txt_scale, ox = (x + shadow) * S, oy = (y + shadow) * S;
     for (; *s; s++) {
         struct fglyph *G = (BYTE)*s < 128 ? &g_font[(BYTE)*s] : NULL;
         if (G && G->px) {
@@ -295,13 +295,19 @@ static void buf_text(int x, int y, const char *s)   /* x, y in 320x240 menu unit
                     BYTE i = G->px[gy * G->w + gx];
                     DWORD v;
                     if (!i) continue;
-                    v = conv_px(G->pal[i], g_font_bpp, lk->bpp);
+                    v = shadow ? (lk->bpp == 16 ? 0x0841 : 0x080808) : conv_px(G->pal[i], g_font_bpp, lk->bpp);   /* (0 is see-through) */
                     for (sy = 0; sy < S; sy++) for (sx = 0; sx < S; sx++)
                         put_px(lk, ox + gx * S + sx, oy + gy * S + sy, v);
                 }
         }
         ox += S * (G && G->adv > 0 ? G->adv : (G && G->w ? G->w + 1 : 5));
     }
+}
+
+static void buf_text(int x, int y, const char *s)   /* x, y in 320x240 menu units; with a drop shadow */
+{
+    buf_text_pass(x, y, s, 1);
+    buf_text_pass(x, y, s, 0);
 }
 
 /* called from hud_blt_hook after the HUD has been drawn onto the race back buffer */
@@ -348,6 +354,7 @@ static int __cdecl loadpage_hook(void)
 }
 
 static PFN_VOIDINT g_menudraw_orig;
+static int g_dbg_page;                  /* a menu page was drawn with the F10 menu open */
 static int __cdecl menudraw_hook(void)
 {
     font_capture();
@@ -357,8 +364,16 @@ static int __cdecl menudraw_hook(void)
         for (i = 0; msg[i]; i++) w += (g_font_ready && g_font[(BYTE)msg[i]].adv) ? g_font[(BYTE)msg[i]].adv : 8;
         menu_text(160 - w / 2, 112, msg);
     } else g_nosave_until = 0;
-    if (g_dbg_open) debugmenu_draw(menu_text);
+    if (g_dbg_open && !g_font_ready) debugmenu_draw(menu_text);
+    g_dbg_page = g_dbg_open && g_font_ready;
     return g_menudraw_orig();
+}
+
+/* called by the present hook: in the front end the menu goes over the finished page */
+static void debugmenu_frame(void)
+{
+    if (g_dbg_page && !g_vr_2d_only) debugmenu_overlay(*(void **)0x004891E4);
+    g_dbg_page = 0;
 }
 
 /* in races the menu is painted onto the back buffer instead (debugmenu_overlay) */

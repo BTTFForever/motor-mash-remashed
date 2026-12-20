@@ -1229,12 +1229,14 @@ static PFN_PRESENT g_present_orig;
 static void vr_screen_capture(void);   /* vrexport.h */
 static void pad_setup_frame(void);     /* pad.h */
 static void net_ui_frame(void);        /* netui.h */
+static void debugmenu_frame(void);     /* debugmenu.h */
 static void net_test_start(void);
 static void pacediag(double t_in, double t_out);   /* after interp.h */
 static int __cdecl present_hook(unsigned int f)
 {
     pad_setup_frame();
     net_ui_frame(); net_test_start();
+    debugmenu_frame();
     render_menu_poll();
     vr_screen_capture();
     /* The game normally copies only the regions D3DRM drew this frame (its dirty-rect
