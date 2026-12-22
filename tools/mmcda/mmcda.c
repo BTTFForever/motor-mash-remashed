@@ -92,7 +92,7 @@ static void render_menu_poll(void);   /* render.h */
 static void interp_on_viewport(void *vp);
 static void interp_on_teardown(void);
 
-#define MM_VERSION "1.4.2"   /* in crash reports; set for each release */
+#define MM_VERSION "1.4.3dev"   /* in crash reports; set for each release */
 #define LOG_RING 60
 static char g_log_ring[LOG_RING][200];   /* the last messages, for a crash report, logging on or not */
 static volatile LONG g_log_n;
